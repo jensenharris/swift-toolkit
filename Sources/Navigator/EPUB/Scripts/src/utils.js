@@ -236,10 +236,34 @@ function rememberPosition({ range, progression } = {}) {
 
 const rememberSettledPosition = debounce(100, function () {
   settlePendingLayout();
-  if (window.scrollX !== restoredOffset && settledSize === windowSize()) {
+  if (
+    window.scrollX !== restoredOffset &&
+    settledSize === windowSize() &&
+    (isScrollModeEnabled() || isAtPage())
+  ) {
     rememberPosition();
   }
 });
+
+/**
+ * Whether the window shows a whole page, instead of parts of two.
+ */
+function isAtPage() {
+  const offset = Math.abs(window.scrollX) % window.innerWidth;
+  return Math.min(offset, window.innerWidth - offset) <= 1;
+}
+
+/**
+ * Goes back to the current page if the window came to rest between two.
+ *
+ * After changing size, the web view can scroll to where it was before, which is no page at the new
+ * size. This comes after `restorePosition()`.
+ */
+export function settleOnPage() {
+  if (!isScrollModeEnabled() && !isAtPage()) {
+    restorePosition();
+  }
+}
 
 function restorePosition() {
   turnOffset = undefined;

@@ -21,6 +21,7 @@ import {
   scrollToLocator,
   setProperty,
   setCSSProperties,
+  settleOnPage,
   willTurnTo,
 } from "./utils";
 import { getDecorations, registerTemplates } from "./decorator";
@@ -39,6 +40,7 @@ global.readium = {
   setCSSProperties: setCSSProperties,
   setProperty: setProperty,
   removeProperty: removeProperty,
+  settleOnPage: settleOnPage,
   willTurnTo: willTurnTo,
 
   // decoration

@@ -83,6 +83,9 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                 scrollView.stopMoving()
                 endTurn()
             }
+            if isInPlace, !viewModel.scroll {
+                watchScroll()
+            }
         }
     }
 
@@ -183,6 +186,9 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
 
         await updateProgression()
         isInPlace = true
+        if !viewModel.scroll {
+            watchScroll()
+        }
         didCompleteGoTo()
     }
 
@@ -310,7 +316,19 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
                 }
             }
             self?.scrollDidSettle()
+            self?.settleOnPage()
         }
+    }
+
+    /// Goes back to the current page if the scroll view came to rest between
+    /// two, which happens when its size changes.
+    private func settleOnPage() {
+        let offset = scrollView.contentOffset.x
+        let width = scrollView.bounds.width
+        guard width > 0, abs(offset - (offset / width).rounded() * width) > 1 else {
+            return
+        }
+        runScript("readium.settleOnPage?.();")
     }
 
     /// Called when UIKit reports the end of a scroll.
