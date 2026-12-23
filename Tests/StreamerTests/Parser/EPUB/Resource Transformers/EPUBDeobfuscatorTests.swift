@@ -19,13 +19,13 @@ class EPUBDeobfuscatorTests: XCTestCase {
 
     func testDeobfuscateIDPF() async throws {
         let sut = try sut(resourcePath: "cut-cut.obf.woff", algorithm: "http://www.idpf.org/2008/embedding")
-        let result = await sut.deobfuscate()
+        let result = await sut.deobfuscate(nil)
         XCTAssertEqual(result, .success(font))
     }
 
     func testDeobfuscateAdobe() async throws {
         let sut = try sut(resourcePath: "cut-cut.adb.woff", algorithm: "http://ns.adobe.com/pdf/enc#RC")
-        let result = await sut.deobfuscate()
+        let result = await sut.deobfuscate(nil)
         XCTAssertEqual(result, .success(font))
     }
 
@@ -34,12 +34,24 @@ class EPUBDeobfuscatorTests: XCTestCase {
         let file = fixtures.data(at: "nav.xhtml")
 
         var sut = try sut(publicationID: "urn:uuid:", resourcePath: "nav.xhtml", algorithm: "http://www.idpf.org/2008/embedding")
-        var result = await sut.deobfuscate()
+        var result = await sut.deobfuscate(nil)
         XCTAssertEqual(result, .success(file))
 
         sut = try self.sut(publicationID: "", resourcePath: "nav.xhtml", algorithm: "http://www.idpf.org/2008/embedding")
-        result = await sut.deobfuscate()
+        result = await sut.deobfuscate(nil)
         XCTAssertEqual(result, .success(file))
+    }
+
+    func testDeobfuscateRange() async throws {
+        let sut = try sut(resourcePath: "cut-cut.obf.woff", algorithm: "http://www.idpf.org/2008/embedding")
+        let result = await sut.deobfuscate(1013 ..< 1100)
+        XCTAssertEqual(result, .success(font[1013 ..< 1100]))
+    }
+
+    func testPublicationIDNotMatchingTheAlgorithm() async throws {
+        let sut = try sut(publicationID: "my-book", resourcePath: "nav.xhtml", algorithm: "http://ns.adobe.com/pdf/enc#RC")
+        let result = await sut.deobfuscate(nil)
+        XCTAssertEqual(result, .success(fixtures.data(at: "nav.xhtml")))
     }
 
     private func sut(
@@ -47,7 +59,7 @@ class EPUBDeobfuscatorTests: XCTestCase {
         resourcePath path: String,
         algorithm: String
     ) throws -> (
-        deobfuscate: () async -> ReadResult<Data>,
+        deobfuscate: (Range<UInt64>?) async -> ReadResult<Data>,
         resource: DataResource,
         encryptions: [RelativeURL: Encryption]
     ) {
@@ -60,8 +72,8 @@ class EPUBDeobfuscatorTests: XCTestCase {
             encryptions: encryptions
         )
         return (
-            deobfuscate: {
-                await deobfuscator.deobfuscate(resource: resource, at: url.anyURL).read()
+            deobfuscate: { range in
+                await deobfuscator.deobfuscate(resource: resource, at: url.anyURL).read(range: range)
             },
             resource: resource,
             encryptions: [url: Encryption(algorithm: algorithm)]
