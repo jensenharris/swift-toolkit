@@ -184,6 +184,10 @@ enum AnyURLTests {
                 AnyURL(string: "http://user:password@example.com:443/foo?b=b&a=a#fragment")?.normalized.string
                     == "http://user:password@example.com:443/foo?b=b&a=a#fragment"
             )
+
+            // URLs which can't be normalized are left as-is, e.g. with a space
+            // in the host.
+            #expect(AnyURL(string: "http://example.%20com/foo")?.normalized.string == "http://example.%20com/foo")
         }
     }
 

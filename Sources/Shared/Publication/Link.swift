@@ -239,7 +239,7 @@ public extension [Link] {
         let href = href.anyURL.normalized
 
         func index(matchingHREF href: String) -> Int? {
-            firstIndex { $0.url().normalized.string == href }
+            firstIndex { $0.url().string == href }
         }
 
         return index(matchingHREF: href.string)

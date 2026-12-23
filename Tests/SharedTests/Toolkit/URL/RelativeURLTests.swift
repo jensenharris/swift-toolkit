@@ -207,6 +207,9 @@ enum RelativeURLTests {
             #expect(try base.resolve(#require(RelativeURL(string: "../quz/baz"))) == RelativeURL(string: "quz/baz"))
             #expect(try base.resolve(#require(RelativeURL(string: "/quz/baz"))) == RelativeURL(string: "/quz/baz"))
             #expect(try base.resolve(#require(RelativeURL(string: "#fragment"))) == RelativeURL(string: "foo/bar#fragment"))
+            #expect(try base.resolve(#require(RelativeURL(string: "../quz.html#p1"))) == RelativeURL(string: "quz.html#p1"))
+            #expect(try base.resolve(#require(RelativeURL(string: "../../quz"))) == RelativeURL(string: "../quz"))
+            #expect(try base.resolve(#require(RelativeURL(string: "a/./b/../c%20d"))) == RelativeURL(string: "foo/a/c%20d"))
 
             // With trailing slash
             base = try #require(RelativeURL(string: "foo/bar/"))

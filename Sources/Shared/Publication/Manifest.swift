@@ -138,7 +138,7 @@ public struct Manifest: Hashable, Sendable, JSONValueDecodable, JSONObjectEncoda
         func deepFind(href: AnyURL, in linkLists: [[Link]]) -> Link? {
             for links in linkLists {
                 for link in links {
-                    if link.url().normalized.string == href.string {
+                    if link.url().string == href.string {
                         return link
                     } else if let child = deepFind(href: href, in: [link.alternates, link.children]) {
                         return child
