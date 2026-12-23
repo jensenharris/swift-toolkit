@@ -8,7 +8,7 @@
 import XCTest
 
 struct XMLTester {
-    let _make: (String, [XMLNamespace]) throws -> XMLDocument
+    let _make: (String, [XMLNamespace]) throws -> ReadiumShared.XMLDocument
 
     private let doc1 = """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -25,7 +25,7 @@ struct XMLTester {
     </menu>
     """
 
-    private func make(_ content: String, namespaces: [XMLNamespace] = []) throws -> XMLDocument {
+    private func make(_ content: String, namespaces: [XMLNamespace] = []) throws -> ReadiumShared.XMLDocument {
         try _make(content, namespaces)
     }
 
