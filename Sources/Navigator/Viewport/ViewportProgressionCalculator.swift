@@ -37,16 +37,34 @@ enum ViewportProgressionCalculator {
         positionsByReadingOrder: [[Locator]]
     ) -> ClosedRange<Double>? {
         guard
+            let firstIndex = readingOrder.firstIndexWithHREF(firstResource.href),
+            let lastIndex = readingOrder.firstIndexWithHREF(lastResource.href)
+        else {
+            return nil
+        }
+        return totalProgressionRange(
+            firstResource: (index: firstIndex, progression: firstResource.progression),
+            lastResource: (index: lastIndex, progression: lastResource.progression),
+            positionsByReadingOrder: positionsByReadingOrder
+        )
+    }
+
+    /// Same as above for resources whose indices in the reading order are
+    /// known. Looking for them means parsing the HREFs of the reading order.
+    static func totalProgressionRange(
+        firstResource: (index: Int, progression: ClosedRange<Double>),
+        lastResource: (index: Int, progression: ClosedRange<Double>),
+        positionsByReadingOrder: [[Locator]]
+    ) -> ClosedRange<Double>? {
+        guard
             let lower = totalProgression(
-                for: firstResource.href,
+                at: firstResource.index,
                 resourceProgression: firstResource.progression.lowerBound,
-                readingOrder: readingOrder,
                 positionsByReadingOrder: positionsByReadingOrder
             ),
             let upper = totalProgression(
-                for: lastResource.href,
+                at: lastResource.index,
                 resourceProgression: lastResource.progression.upperBound,
-                readingOrder: readingOrder,
                 positionsByReadingOrder: positionsByReadingOrder
             )
         else {
@@ -64,13 +82,11 @@ enum ViewportProgressionCalculator {
     /// first position to the `totalProgression` of the next resource's first
     /// position (or 1.0 for the last resource).
     private static func totalProgression(
-        for href: AnyURL,
+        at index: Int,
         resourceProgression: Double,
-        readingOrder: [Link],
         positionsByReadingOrder: [[Locator]]
     ) -> Double? {
         guard
-            let index = readingOrder.firstIndexWithHREF(href),
             let resourceStart = positionsByReadingOrder.getOrNil(index)?
             .first?.locations.totalProgression
         else {
