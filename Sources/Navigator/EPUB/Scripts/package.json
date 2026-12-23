@@ -12,7 +12,7 @@
     "format": "prettier --list-different --write '**/*.js'"
   },
   "browserslist": [
-    "iOS 13"
+    "iOS 26"
   ],
   "devDependencies": {
     "@babel/core": "^7.29.7",
@@ -25,10 +25,8 @@
     "webpack-cli": "^5.1.4"
   },
   "dependencies": {
-    "@juggle/resize-observer": "^3.4.0",
     "approx-string-match": "^1.1.0",
-    "css-selector-generator": "^3.9.2",
-    "string.prototype.matchall": "^4.0.12"
+    "css-selector-generator": "^3.9.2"
   },
   "packageManager": "pnpm@8.15.1"
 }
