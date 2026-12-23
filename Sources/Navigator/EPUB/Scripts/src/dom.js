@@ -4,7 +4,7 @@
 //  available in the top-level LICENSE file of the project.
 //
 
-import { isScrollModeEnabled } from "./utils";
+import { isScrollModeEnabled, settlePendingLayout } from "./utils";
 import { getCssSelector } from "css-selector-generator";
 
 // Returns `element` or its first parent that is considered "user interactive".
@@ -53,6 +53,7 @@ export function findNearestInteractiveElement(element) {
 /// Returns the `Locator` object to the first block element that is visible on
 /// the screen.
 export function findFirstVisibleLocator() {
+  settlePendingLayout();
   const element = findElement(document.body);
   return {
     href: "#",

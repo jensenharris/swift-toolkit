@@ -21,31 +21,58 @@ window.addEventListener(
   false
 );
 
-// Notify native code that the page has loaded.
+// Lays out what depends on the size of the page, each time it changes. Observers are called
+// between the layout and the drawing of a page, so that another one never shows.
 window.addEventListener(
   "load",
   function () {
-    var pendingResize;
+    if (!readium.isReflowable) {
+      return;
+    }
     const observer = new ResizeObserver(() => {
-      if (pendingResize) {
-        window.cancelAnimationFrame(pendingResize);
-      }
-
-      // Before this layout is drawn, so that it never shows another page.
-      restorePosition();
-
-      pendingResize = window.requestAnimationFrame(function () {
-        onLayoutChanged();
-        onScroll();
-      });
+      settleLayout();
+      onScroll();
     });
     observer.observe(document.body);
   },
   false
 );
 
-function onLayoutChanged() {
-  appendVirtualColumnIfNeeded();
+/**
+ * The frame which will settle the layout after a change to the settings.
+ */
+var settlingFrame;
+
+/**
+ * Settles the layout before the next frame is drawn.
+ *
+ * New margins often come with a new size of the window, and a chapter takes a while to lay out.
+ * By then both are here and need only one layout.
+ */
+function settleLayoutInNextFrame() {
+  if (!settlingFrame) {
+    settlingFrame = window.requestAnimationFrame(settleLayout);
+    // Frames stop while the page is out of view.
+    setTimeout(settlePendingLayout, 100);
+  }
+}
+
+/**
+ * Settles the layout now if it's about to be. To be called before using the current offset.
+ */
+export function settlePendingLayout() {
+  if (settlingFrame) {
+    settleLayout();
+  }
+}
+
+/**
+ * Puts the current page back in place in a resource which was laid out differently.
+ */
+function settleLayout() {
+  window.cancelAnimationFrame(settlingFrame);
+  settlingFrame = undefined;
+  evenOutColumns();
   restorePosition();
 }
 
@@ -61,7 +88,7 @@ export async function layOut() {
   document.scrollingElement.scrollWidth;
   // A font that never arrives only leaves the text in another one.
   await Promise.race([document.fonts.ready, wait(1000)]);
-  appendVirtualColumnIfNeeded();
+  evenOutColumns();
 }
 
 /**
@@ -114,6 +141,7 @@ function rememberPosition({ range, progression } = {}) {
 }
 
 const rememberSettledPosition = debounce(100, function () {
+  settlePendingLayout();
   if (window.scrollX !== restoredOffset && settledSize === windowSize()) {
     rememberPosition();
   }
@@ -184,30 +212,42 @@ function offsetOfRect(rect) {
 }
 
 /**
- * Having an odd number of columns when displaying two columns per screen causes snapping and page
- * turning issues. To fix this, we insert a blank virtual column at the end of the resource.
+ * An invisible point which extends the resource when it's away from the edge.
+ *
+ * It's in the page from before the first layout and out of the flow of the text, because
+ * adding, removing or moving anything in there lays out the whole resource again.
  */
-function appendVirtualColumnIfNeeded() {
-  const id = "readium-virtual-page";
-  var virtualCol = document.getElementById(id);
+const endPoint = document.createElement("div");
+endPoint.id = "readium-end-point";
+endPoint.style.cssText =
+  "all: initial; position: absolute; top: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none;";
+
+document.addEventListener("DOMContentLoaded", function () {
+  if (readium.isReflowable) {
+    document.documentElement.appendChild(endPoint);
+    moveEndPoint(0);
+  }
+});
+
+function moveEndPoint(offset) {
+  endPoint.style.setProperty(isRTL() ? "right" : "left", `${offset}px`);
+}
+
+/**
+ * Having an odd number of columns when displaying two columns per screen causes snapping and page
+ * turning issues. To fix this, we make room for a blank column at the end of the resource.
+ */
+function evenOutColumns() {
+  moveEndPoint(0);
   if (isScrollModeEnabled() || getColumnCountPerScreen() != 2) {
-    virtualCol?.remove();
-  } else {
-    var documentWidth = document.scrollingElement.scrollWidth;
-    var pageWidth = window.innerWidth;
-    var colCount = documentWidth / pageWidth;
-    var hasOddColCount = (Math.round(colCount * 2) / 2) % 1 > 0.1;
-    if (hasOddColCount) {
-      if (virtualCol) {
-        virtualCol.remove();
-      } else {
-        virtualCol = document.createElement("div");
-        virtualCol.setAttribute("id", id);
-        virtualCol.style.breakBefore = "column";
-        virtualCol.innerHTML = "&#8203;"; // zero-width space
-        document.body.appendChild(virtualCol);
-      }
-    }
+    return;
+  }
+  const pageWidth = window.innerWidth;
+  const columnCount = Math.round(
+    document.scrollingElement.scrollWidth / (pageWidth / 2)
+  );
+  if (columnCount % 2 === 1) {
+    moveEndPoint(((columnCount + 1) / 2) * pageWidth - 1);
   }
 }
 
@@ -228,6 +268,7 @@ window.addEventListener("scroll", onScroll);
  * The first and last progressions in view, or nothing if the window is hidden.
  */
 export function currentProgressions() {
+  settlePendingLayout();
   const root = document.scrollingElement;
   if (root.scrollWidth === 0 || root.scrollHeight === 0) {
     return undefined;
@@ -493,7 +534,7 @@ export function setCSSProperties(properties) {
   }
   updateSettingClasses();
   if (readium.isReflowable && document.readyState === "complete") {
-    onLayoutChanged();
+    settleLayoutInNextFrame();
   }
 }
 
