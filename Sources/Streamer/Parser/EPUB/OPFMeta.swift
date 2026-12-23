@@ -57,6 +57,8 @@ enum OPFVocabulary: String {
         }
     }
 
+    private static let propertyRegex = try! NSRegularExpression(pattern: "^\\s*(\\S+?):\\s*(.+?)\\s*$")
+
     /// Returns the property stripped of its prefix, and the associated vocabulary URI for the given
     /// metadata property.
     ///
@@ -64,8 +66,7 @@ enum OPFVocabulary: String {
     static func parse(property: String, prefixes: [String: String] = [:]) -> (property: String, vocabularyURI: String) {
         let property = property.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let regex = try! NSRegularExpression(pattern: "^\\s*(\\S+?):\\s*(.+?)\\s*$")
-        guard let match = regex.firstMatch(in: property, range: NSRange(property.startIndex..., in: property)),
+        guard let match = propertyRegex.firstMatch(in: property, range: NSRange(property.startIndex..., in: property)),
               let prefixRange = Range(match.range(at: 1), in: property),
               let propertyRange = Range(match.range(at: 2), in: property)
         else {

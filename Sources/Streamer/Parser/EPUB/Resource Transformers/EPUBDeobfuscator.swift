@@ -41,7 +41,12 @@ final class EPUBDeobfuscator {
             return resource
         }
 
+        // The key is empty when the publication identifier is not the UUID
+        // expected by the algorithm.
         let key = algorithm.key(for: publicationId)
+        guard !key.isEmpty else {
+            return resource
+        }
         return EPUBDeobfuscatingResource(resource: resource, algorithm: algorithm, key: key)
     }
 
@@ -81,7 +86,7 @@ final class EPUBDeobfuscator {
                             if readPosition + UInt64(i) >= obfuscatedLength {
                                 break
                             }
-                            data[i] = data[i] ^ self.key[i % self.key.count]
+                            data[i] = data[i] ^ self.key[(Int(readPosition) + i) % self.key.count]
                         }
                     }
 

@@ -9,9 +9,9 @@ import XCTest
 
 private let fixtures = Fixtures(path: "Archive")
 
-class MinizipContainerTests: XCTestCase {
+class ZIPFileContainerTests: XCTestCase {
     private func container(for filename: String) async throws -> Container {
-        try await MinizipContainer.make(file: fixtures.url(for: filename)).get()
+        try ZIPFileContainer.make(file: fixtures.url(for: filename)).get()
     }
 
     func testOpenSuccess() async throws {
@@ -87,7 +87,6 @@ class MinizipContainerTests: XCTestCase {
     }
 
     func testReadUncompressedRange() async throws {
-        // FIXME: It looks like unzseek64 starts from the beginning of the file header, instead of the content. Reading a first byte solves this but then Minizip crashes randomly... Note that this only fails in the test case. I didn't see actual issues in LCPDF or videos embedded in EPUBs.
         let container = try await container(for: "test.zip")
         let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: "A folder/Sub.folder%/file.txt"))])
         let data = try await entry.read(range: 14 ..< 20).get()
@@ -156,6 +155,74 @@ class MinizipContainerTests: XCTestCase {
             String(data: data, encoding: .utf8),
             "I am at the forged root.\n"
         )
+    }
+
+    /// Requests of a web view are not made in order.
+    func testReadRangesConcurrently() async throws {
+        let container = try await container(for: "test.zip")
+        for path in ["A folder/wasteland-cover.jpg", "uncompressed.jpg"] {
+            let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: path))])
+            let content = try await entry.read().get()
+
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0 ..< 100 {
+                    let lower = Int.random(in: 0 ..< content.count)
+                    let upper = Int.random(in: lower ..< content.count + 100)
+                    group.addTask {
+                        let data = try? await entry.read(range: UInt64(lower) ..< UInt64(upper)).get()
+                        XCTAssertEqual(data, content[lower ..< min(upper, content.count)])
+                    }
+                }
+            }
+        }
+    }
+
+    func testDataAroundTheArchive() async throws {
+        let junk = Data(repeating: 1, count: 1000)
+        try await AssertReadable(junk + fixtures.data(at: "test.zip"))
+        try await AssertReadable(fixtures.data(at: "test.zip") + junk)
+    }
+
+    func testInvalidOffsetOfTheCentralDirectory() async throws {
+        var data = fixtures.data(at: "test.zip")
+        let end = try XCTUnwrap(data.range(of: Data([0x50, 0x4B, 0x05, 0x06]), options: .backwards)).lowerBound
+        data[end + 16] ^= 1
+        try await AssertReadable(data)
+    }
+
+    func testTruncatedArchive() throws {
+        let data = fixtures.data(at: "test.zip")
+        XCTAssertThrowsError(try container(containing: data.prefix(data.count / 2)))
+    }
+
+    /// This used to crash.
+    func testCorruptedEntry() async throws {
+        var data = fixtures.data(at: "test.zip")
+        let name = try XCTUnwrap(data.range(of: Data("wasteland-cover.jpg".utf8)))
+        for i in name.upperBound + 1000 ..< name.upperBound + 2000 {
+            data[i] = 0xFF
+        }
+
+        let container = try container(containing: data)
+        let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: "A folder/wasteland-cover.jpg"))])
+        let result = await entry.read()
+        XCTAssertThrowsError(try result.get())
+    }
+
+    private func AssertReadable(_ data: Data) async throws {
+        let container = try container(containing: data)
+        XCTAssertEqual(container.entries.count, 7)
+        let entry = try XCTUnwrap(try container[XCTUnwrap(AnyURL(path: "A folder/Sub.folder%/file-compressed.txt"))])
+        let content = try await entry.read().get()
+        XCTAssertEqual(content.count, 29609)
+    }
+
+    private func container(containing data: Data) throws -> Container {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: url)
+        // The archive must stay readable even if the file is deleted.
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try ZIPFileContainer.make(file: XCTUnwrap(FileURL(url: url))).get()
     }
 
     private func AssertEntry(

@@ -52,6 +52,14 @@ public struct RelativeURL: URLProtocol, Hashable {
             return other
         }
 
+        if
+            let simplePath = SimpleRelativePath(string),
+            let simpleOther = SimpleRelativePath(other.string),
+            let resolved = simplePath.resolve(simpleOther)
+        {
+            return RelativeURL(string: resolved)
+        }
+
         guard var path = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
             return nil
         }

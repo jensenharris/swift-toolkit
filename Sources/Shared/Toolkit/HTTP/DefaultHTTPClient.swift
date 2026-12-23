@@ -123,7 +123,8 @@ public final class DefaultHTTPClient: HTTPClient, Loggable {
     ///   - requestTimeout: The timeout interval to use when waiting for additional data.
     ///   - resourceTimeout: The maximum amount of time that a resource request should be allowed to take.
     ///   - delegate: An optional delegate to handle common HTTP events.
-    ///   - configure: Callback used to configure further the `URLSessionConfiguration` object.
+    ///   - configure: Callback used to configure further the
+    ///     `URLSessionConfiguration` object, called with the first request.
     public convenience init(
         userAgent: String? = nil,
         cachePolicy: URLRequest.CachePolicy? = nil,
@@ -134,29 +135,34 @@ public final class DefaultHTTPClient: HTTPClient, Loggable {
         delegate: DefaultHTTPClientDelegate? = nil,
         configure: ((URLSessionConfiguration) -> Void)? = nil
     ) {
-        let config: URLSessionConfiguration = ephemeral ? .ephemeral : .default
-        config.httpAdditionalHeaders = additionalHeaders
-        if let cachePolicy = cachePolicy {
-            config.requestCachePolicy = cachePolicy
-        }
-        if let requestTimeout = requestTimeout {
-            config.timeoutIntervalForRequest = requestTimeout
-        }
-        if let resourceTimeout = resourceTimeout {
-            config.timeoutIntervalForResource = resourceTimeout
-        }
-        if let configure = configure {
-            configure(config)
-        }
-
-        self.init(configuration: config, userAgent: userAgent, delegate: delegate)
+        self.init(
+            makeConfiguration: {
+                let config: URLSessionConfiguration = ephemeral ? .ephemeral : .default
+                config.httpAdditionalHeaders = additionalHeaders
+                if let cachePolicy = cachePolicy {
+                    config.requestCachePolicy = cachePolicy
+                }
+                if let requestTimeout = requestTimeout {
+                    config.timeoutIntervalForRequest = requestTimeout
+                }
+                if let resourceTimeout = resourceTimeout {
+                    config.timeoutIntervalForResource = resourceTimeout
+                }
+                if let configure = configure {
+                    configure(config)
+                }
+                return config
+            },
+            userAgent: userAgent,
+            delegate: delegate
+        )
     }
 
     public weak var delegate: DefaultHTTPClientDelegate?
 
-    private let tasks: HTTPTaskManager
-    private let session: URLSession
-    private let userAgent: String
+    private let tasks = HTTPTaskManager()
+    private let session: LazySession
+    private let userAgent: String?
 
     /// Creates a `DefaultHTTPClient` with a custom configuration.
     ///
@@ -164,23 +170,57 @@ public final class DefaultHTTPClient: HTTPClient, Loggable {
     ///   - configuration: The `URLSessionConfiguration` to use for all requests.
     ///   - userAgent: Default user agent issued with requests.
     ///   - delegate: An optional delegate to handle common HTTP events.
-    public init(
+    public convenience init(
         configuration: URLSessionConfiguration,
         userAgent: String? = nil,
         delegate: DefaultHTTPClientDelegate? = nil
     ) {
-        let tasks = HTTPTaskManager()
+        self.init(makeConfiguration: { configuration }, userAgent: userAgent, delegate: delegate)
+    }
 
-        self.userAgent = userAgent ?? DefaultHTTPClient.defaultUserAgent
+    private init(
+        makeConfiguration: @escaping () -> URLSessionConfiguration,
+        userAgent: String?,
+        delegate: DefaultHTTPClientDelegate?
+    ) {
+        self.userAgent = userAgent
         self.delegate = delegate
-        self.tasks = tasks
         // Note that URLSession keeps a strong reference to its delegate, so we
         // don't use the DefaultHTTPClient itself as its delegate.
-        session = URLSession(configuration: configuration, delegate: tasks, delegateQueue: nil)
+        session = LazySession { [tasks] in
+            URLSession(configuration: makeConfiguration(), delegate: tasks, delegateQueue: nil)
+        }
     }
 
     deinit {
         session.invalidateAndCancel()
+    }
+
+    /// Creates the `URLSession` with the first request.
+    ///
+    /// An HTTP client is required to open any publication, but it's not used
+    /// for the local ones and creating a session takes a few milliseconds.
+    private final class LazySession {
+        private let makeSession: () -> URLSession
+        private var session: URLSession?
+        private let lock = NSLock()
+
+        init(_ makeSession: @escaping () -> URLSession) {
+            self.makeSession = makeSession
+        }
+
+        func dataTask(with request: URLRequest) -> URLSessionDataTask {
+            let session = lock.withLock {
+                let session = self.session ?? makeSession()
+                self.session = session
+                return session
+            }
+            return session.dataTask(with: request)
+        }
+
+        func invalidateAndCancel() {
+            lock.withLock { session?.invalidateAndCancel() }
+        }
     }
 
     public func stream(
@@ -204,7 +244,7 @@ public final class DefaultHTTPClient: HTTPClient, Loggable {
     private func startTask(for request: HTTPRequest, consume: @escaping HTTPTask.Consume) async -> HTTPResult<HTTPResponse> {
         var request = request
         if request.userAgent == nil {
-            request.userAgent = userAgent
+            request.userAgent = userAgent ?? DefaultHTTPClient.defaultUserAgent
         }
 
         let result = await tasks.start(

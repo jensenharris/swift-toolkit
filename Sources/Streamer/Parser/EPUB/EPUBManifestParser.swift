@@ -45,20 +45,22 @@ final class EPUBManifestParser {
             return
         }
         let links = landmarks.flatMap(\.links)
-        let startURL = links.firstWithRel(.start)?.url()
-        let coverURL = links.firstWithRel(.cover)?.url()
-        let contentsURL = links.firstWithRel(.contents)?.url()
+        // The URLs returned by `Link.url()` are normalized, so their string
+        // representations can be compared.
+        let startURL = links.firstWithRel(.start)?.url().string
+        let coverURL = links.firstWithRel(.cover)?.url().string
+        let contentsURL = links.firstWithRel(.contents)?.url().string
 
         manifest.readingOrder = manifest.readingOrder.map { link in
             var link = link
-            let url = link.url()
-            if let coverURL = coverURL, url.isEquivalentTo(coverURL) {
+            let url = link.url().string
+            if url == coverURL {
                 link.rels.append(.cover)
             }
-            if let startURL = startURL, url.isEquivalentTo(startURL) {
+            if url == startURL {
                 link.rels.append(.start)
             }
-            if let contentsURL = contentsURL, url.isEquivalentTo(contentsURL) {
+            if url == contentsURL {
                 link.rels.append(.contents)
             }
 

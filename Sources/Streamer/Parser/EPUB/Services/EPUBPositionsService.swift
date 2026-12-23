@@ -100,15 +100,11 @@ public actor EPUBPositionsService: PositionsService {
         }
 
         // Calculates totalProgression
-        let totalPageCount = await positions.asyncMap(\.count).reduce(0, +)
-        if totalPageCount > 0 {
-            positions = positions.map { locators in
-                locators.map { locator in
-                    locator.copy(locations: {
-                        if let position = $0.position {
-                            $0.totalProgression = Double(position - 1) / Double(totalPageCount)
-                        }
-                    })
+        let totalPageCount = positions.reduce(0) { $0 + $1.count }
+        for i in positions.indices {
+            for j in positions[i].indices {
+                if let position = positions[i][j].locations.position {
+                    positions[i][j].locations.totalProgression = Double(position - 1) / Double(totalPageCount)
                 }
             }
         }
@@ -121,6 +117,7 @@ public actor EPUBPositionsService: PositionsService {
         let positions = [
             makeLocator(
                 for: link,
+                at: link.url(),
                 progression: 0,
                 position: position
             ),
@@ -129,7 +126,8 @@ public actor EPUBPositionsService: PositionsService {
     }
 
     private func makePositions(ofReflowableResource link: Link, from startPosition: Int) async -> (Int, [Locator]) {
-        guard let resource = container[link.url()] else {
+        let url = link.url()
+        guard let resource = container[url] else {
             return (startPosition, [])
         }
         let positionCount = await reflowableStrategy.positionCount(for: link, resource: resource)
@@ -137,6 +135,7 @@ public actor EPUBPositionsService: PositionsService {
         let positions = (1 ... positionCount).map { position in
             makeLocator(
                 for: link,
+                at: url,
                 progression: Double(position - 1) / Double(positionCount),
                 position: startPosition + position
             )
@@ -144,9 +143,9 @@ public actor EPUBPositionsService: PositionsService {
         return (startPosition + positionCount, positions)
     }
 
-    private func makeLocator(for link: Link, progression: Double, position: Int) -> Locator {
+    private func makeLocator(for link: Link, at url: AnyURL, progression: Double, position: Int) -> Locator {
         Locator(
-            href: link.url(),
+            href: url,
             mediaType: link.mediaType ?? .html,
             title: link.title,
             locations: .init(

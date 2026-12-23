@@ -32,10 +32,16 @@ public extension URLProtocol {
     /// Normalizes the URL using a subset of the RFC-3986 rules.
     /// https://datatracker.ietf.org/doc/html/rfc3986#section-6
     var normalized: Self {
-        Self(url: url.copy {
+        if SimpleRelativePath(string)?.hasDotSegments == false {
+            return self
+        }
+
+        // Some valid URLs can't be put back together, e.g. when the host
+        // contains percent-encoded spaces. They are left untouched.
+        return url.copy {
             $0.scheme = $0.scheme?.lowercased()
             $0.path = path.normalizedPath
-        }!)!
+        }.flatMap { Self(url: $0) } ?? self
     }
 
     /// Returns whether the two URLs are equivalent after normalization.
@@ -112,6 +118,10 @@ public extension URLProtocol {
 
     /// Creates a copy of this URL after removing its query portion.
     func removingQuery() -> Self {
+        if SimpleRelativePath(string) != nil {
+            return self
+        }
+
         if let url = url.copy({ $0.query = nil }) {
             return Self(url: url)!
         } else if let withoutQuery = string.components(separatedBy: "?").first {
@@ -128,7 +138,10 @@ public extension URLProtocol {
 
     /// Creates a copy of this URL after removing its fragment portion.
     func removingFragment() -> Self {
-        replacingFragment(nil)
+        if let simplePath = SimpleRelativePath(string) {
+            return simplePath.fragment.isEmpty ? self : Self(string: String(simplePath.path)) ?? self
+        }
+        return replacingFragment(nil)
     }
 
     /// Creates a copy of this URL after replacing its fragment with the given
