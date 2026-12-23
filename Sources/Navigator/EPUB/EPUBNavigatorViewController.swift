@@ -251,6 +251,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
                 paginationView?.isUserInteractionEnabled = false
             case .idle:
                 paginationView?.isUserInteractionEnabled = true
+                if needsUpdateCurrentLocation {
+                    updateCurrentLocation()
+                }
             }
         }
     }
@@ -512,15 +515,15 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         return fulfill(linkList: toc)
     }
 
-    /// Goes to the next or previous page in the given scroll direction.
-    private func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
-        guard
     /// Number of page turns in progress.
     private var pendingMoveCount = 0
 
-            let paginationView = paginationView,
+    /// Goes to the next or previous page in the given scroll direction.
     ///
     /// Can be called again before the page is turned, to turn one more.
+    private func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
+        guard
+            let paginationView = paginationView,
             on(.move(direction))
         else {
             return false
@@ -733,12 +736,19 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// Used to avoid sending twice the same location.
     private var notifiedCurrentLocation: Locator?
 
-    private lazy var updateCurrentLocation = execute(
+    /// Whether the location changed while the navigator was not `idle`.
+    private var needsUpdateCurrentLocation = false
+
+    private func updateCurrentLocation() {
         // If we're not in an `idle` state, we postpone the notification.
-        when: { [weak self] in self?.state == .idle },
-        pollingInterval: 0.1
-    ) { [weak self] in
-        await self?.refreshCurrentLocation()
+        guard state == .idle else {
+            needsUpdateCurrentLocation = true
+            return
+        }
+        needsUpdateCurrentLocation = false
+        Task {
+            await refreshCurrentLocation()
+        }
     }
 
     private func refreshCurrentLocation() async {
