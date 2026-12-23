@@ -11,6 +11,9 @@ import { getCssSelector } from "css-selector-generator";
 
 let isSelecting = false;
 
+// Pointers currently pressed on the page.
+let pressedPointers = new Set();
+
 window.addEventListener("DOMContentLoaded", function () {
   document.addEventListener("click", onClick, false);
   document.addEventListener("pointerdown", onPointerDown, false);
@@ -34,7 +37,6 @@ function onClick(event) {
     defaultPrevented: event.defaultPrevented,
     x: point.x,
     y: point.y,
-    targetElement: event.target.outerHTML,
     interactiveElement: findNearestInteractiveElement(event.target),
   };
 
@@ -53,18 +55,24 @@ function onClick(event) {
 }
 
 function onPointerDown(event) {
+  pressedPointers.add(event.pointerId);
   onPointerEvent("down", event);
 }
 
 function onPointerUp(event) {
+  pressedPointers.delete(event.pointerId);
   onPointerEvent("up", event);
 }
 
 function onPointerMove(event) {
-  onPointerEvent("move", event);
+  // A mouse hovering over the page is part of no gesture.
+  if (pressedPointers.has(event.pointerId)) {
+    onPointerEvent("move", event);
+  }
 }
 
 function onPointerCancel(event) {
+  pressedPointers.delete(event.pointerId);
   onPointerEvent("cancel", event);
 }
 
