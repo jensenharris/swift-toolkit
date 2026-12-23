@@ -34,6 +34,15 @@ window.addEventListener(
       onScroll();
     });
     observer.observe(document.body);
+
+    // There's no use in laying out the text before `layOut()` does it with the right fonts.
+    if (document.fonts.status === "loading") {
+      document.body.style.setProperty(
+        "content-visibility",
+        "hidden",
+        "important"
+      );
+    }
   },
   false
 );
@@ -81,14 +90,60 @@ function wait(milliseconds) {
 }
 
 /**
+ * Asks for the fonts of the text as soon as its styles are here.
+ *
+ * WebKit would only ask for them while laying out the text, and lay all of it out again once they
+ * are here.
+ */
+function requestFonts() {
+  const fonts = new Set();
+  for (const element of document.querySelectorAll("body, body *")) {
+    const { fontStyle, fontWeight, fontFamily } =
+      window.getComputedStyle(element);
+    fonts.add(`${fontStyle} ${fontWeight} 1em ${fontFamily}`);
+  }
+  for (const font of fonts) {
+    // A font which can't be loaded leaves the text in another one.
+    document.fonts.load(font).catch(() => {});
+  }
+}
+
+var hasRequestedFonts = false;
+
+function requestFontsOnceStyled() {
+  const links = document.querySelectorAll('link[rel~="stylesheet"]');
+  if (!hasRequestedFonts && Array.from(links).every((link) => link.sheet)) {
+    hasRequestedFonts = true;
+    requestFonts();
+  }
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  if (readium.isReflowable) {
+    requestFontsOnceStyled();
+    // The event of each stylesheet, which doesn't bubble.
+    document.addEventListener("load", requestFontsOnceStyled, true);
+  }
+});
+
+/**
  * Lays out the resource with its fonts, after which a location is where it will stay.
  */
 export async function layOut() {
-  // Reading a size lays out the page, which is what makes it ask for its fonts.
-  document.scrollingElement.scrollWidth;
   // A font that never arrives only leaves the text in another one.
-  await Promise.race([document.fonts.ready, wait(1000)]);
+  const deadline = wait(1000);
+  await loadedFonts(deadline);
+  document.body.style.removeProperty("content-visibility");
+  // Reading a size lays out the page, which makes it ask for any font missed so far.
+  document.scrollingElement.scrollWidth;
+  await loadedFonts(deadline);
   evenOutColumns();
+}
+
+async function loadedFonts(deadline) {
+  if (document.fonts.status === "loading") {
+    await Promise.race([document.fonts.ready, deadline]);
+  }
 }
 
 /**
@@ -230,7 +285,9 @@ document.addEventListener("DOMContentLoaded", function () {
 });
 
 function moveEndPoint(offset) {
-  endPoint.style.setProperty(isRTL() ? "right" : "left", `${offset}px`);
+  const rtl = isRTL();
+  endPoint.style.left = rtl ? "auto" : `${offset}px`;
+  endPoint.style.right = rtl ? `${offset}px` : "auto";
 }
 
 /**
