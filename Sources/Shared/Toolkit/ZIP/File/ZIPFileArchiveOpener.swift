@@ -6,13 +6,11 @@
 
 import Foundation
 
-/// An ``ArchiveOpener`` able to open ZIP archives using Minizip.
+/// An ``ArchiveOpener`` able to open ZIP archives stored on the local file
+/// system.
 ///
-/// Compared to the ``ZIPFoundationArchiveOpener`` it:
-/// - Does not support HTTP streaming of ZIP archives.
-/// - Has better performance when reading an LCP-protected package containing
-///   large deflated ZIP entries (instead of stored).
-public final class MinizipArchiveOpener: ArchiveOpener {
+/// Use ``ZIPFoundationArchiveOpener`` to stream a ZIP archive over HTTP.
+public final class ZIPFileArchiveOpener: ArchiveOpener {
     public init() {}
 
     public func open(resource: any Resource, format: Format) async -> Result<ContainerAsset, ArchiveOpenError> {
@@ -23,7 +21,7 @@ public final class MinizipArchiveOpener: ArchiveOpener {
             return .failure(.formatNotSupported(format))
         }
 
-        return await MinizipContainer.make(file: file)
+        return ZIPFileContainer.make(file: file)
             .mapError {
                 switch $0 {
                 case .notAZIP:
@@ -40,7 +38,7 @@ public final class MinizipArchiveOpener: ArchiveOpener {
             return .failure(.formatNotRecognized)
         }
 
-        return await MinizipContainer.make(file: file)
+        return ZIPFileContainer.make(file: file)
             .mapError {
                 switch $0 {
                 case .notAZIP:
