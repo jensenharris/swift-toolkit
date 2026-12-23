@@ -27,7 +27,7 @@ enum EPUBViewportAndLocationCalculator {
     ///   - fallbackLocator: Called with the first visible link when no
     ///     positions are available; should return a basic locator for that
     ///     link (e.g. from `Publication.locate(_:)`).
-    static func compute(
+    @MainActor static func compute(
         readingOrderIndices: ClosedRange<Int>,
         progression: (Int) -> ClosedRange<Double>,
         readingOrder: [Link],
@@ -37,8 +37,10 @@ enum EPUBViewportAndLocationCalculator {
     ) async -> (locator: Locator?, viewport: NavigatorViewport) {
         let firstIndex = readingOrderIndices.lowerBound
         let lastIndex = readingOrderIndices.upperBound
-        let firstProgressionInFirstResource = min(max(progression(firstIndex).lowerBound, 0.0), 1.0)
-        let lastProgressionInLastResource = min(max(progression(lastIndex).upperBound, 0.0), 1.0)
+        let firstProgression = progression(firstIndex)
+        let lastProgression = progression(lastIndex)
+        let firstProgressionInFirstResource = min(max(firstProgression.lowerBound, 0.0), 1.0)
+        let lastProgressionInLastResource = min(max(lastProgression.upperBound, 0.0), 1.0)
 
         let visibleResources: [NavigatorViewport.Resource] = readingOrderIndices
             .map { index in
@@ -82,12 +84,9 @@ enum EPUBViewportAndLocationCalculator {
             // Compute the total progression range by linearly interpolating
             // each resource-level progression within the resource's global
             // range. The lower bound becomes the locator's totalProgression.
-            let firstHref = readingOrder[firstIndex].url()
-            let lastHref = readingOrder[lastIndex].url()
             let totalProgressionRange = ViewportProgressionCalculator.totalProgressionRange(
-                firstResource: (href: firstHref, progression: progression(firstIndex)),
-                lastResource: (href: lastHref, progression: progression(lastIndex)),
-                readingOrder: readingOrder,
+                firstResource: (index: firstIndex, progression: firstProgression),
+                lastResource: (index: lastIndex, progression: lastProgression),
                 positionsByReadingOrder: positionsByReadingOrder
             ) ?? (firstProgressionInFirstResource ... firstProgressionInFirstResource)
 

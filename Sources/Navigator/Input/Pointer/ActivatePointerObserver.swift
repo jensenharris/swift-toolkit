@@ -83,9 +83,13 @@ public extension InputObserving where Self == ActivatePointerObserver {
         self.onActivate = onActivate
     }
 
+    /// How far the pointer can move, as a finger rolls a little during a quick
+    /// tap. It is as much as UIKit allows a long press by default.
+    private let allowableMovement: CGFloat = 10
+
     private enum State {
         case idle
-        case recognizing(id: AnyHashable, lastLocation: CGPoint)
+        case recognizing(id: AnyHashable, startLocation: CGPoint)
         case recognized
         case failed(activePointers: Set<AnyHashable>)
     }
@@ -124,7 +128,7 @@ public extension InputObserving where Self == ActivatePointerObserver {
         switch (state, event.phase) {
         case (.idle, .down):
             if event.modifiers == modifiers {
-                return .recognizing(id: event.pointer.id, lastLocation: event.location)
+                return .recognizing(id: event.pointer.id, startLocation: event.location)
             } else {
                 return .failed(activePointers: [id])
             }
@@ -135,11 +139,12 @@ public extension InputObserving where Self == ActivatePointerObserver {
         case let (.recognizing(recognizingID, _), .cancel) where recognizingID == id:
             return .idle
 
-        case let (.recognizing(recognizingID, lastLocation), .move):
-            if recognizingID != id || abs(lastLocation.x - event.location.x) > 1 || abs(lastLocation.y - event.location.y) > 1 {
+        case let (.recognizing(recognizingID, startLocation), .move):
+            let distance = hypot(event.location.x - startLocation.x, event.location.y - startLocation.y)
+            if recognizingID != id || distance > allowableMovement {
                 return .failed(activePointers: [recognizingID, id])
             } else {
-                return .recognizing(id: recognizingID, lastLocation: event.location)
+                return state
             }
 
         case let (.recognizing(recognizingID, _), .up) where recognizingID == id:

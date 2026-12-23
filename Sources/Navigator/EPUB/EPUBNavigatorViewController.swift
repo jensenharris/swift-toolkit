@@ -216,9 +216,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             case (.moving, .moved):
                 self = .idle
 
-            // Moving or jumping to another locator is not allowed during a pending move.
-            case (.moving, .jump),
-                 (.moving, .move):
+            // Quick turns add up, each starting from where the last one leads.
+            case let (.moving, .move(direction)):
+                self = .moving(direction: direction)
+
+            // Jumping to another locator is not allowed during a pending move.
+            case (.moving, .jump):
                 return false
 
             default:
@@ -260,6 +263,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
                 paginationView?.isUserInteractionEnabled = false
             case .idle:
                 paginationView?.isUserInteractionEnabled = true
+                if needsUpdateCurrentLocation {
+                    updateCurrentLocation()
+                }
             }
         }
     }
@@ -578,7 +584,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         return fulfill(linkList: toc)
     }
 
+    /// Number of page turns in progress.
+    private var pendingMoveCount = 0
+
     /// Goes to the next or previous page in the given scroll direction.
+    ///
+    /// Can be called again before the page is turned, to turn one more.
     private func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
         guard
             let paginationView = paginationView,
@@ -587,12 +598,23 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             return false
         }
 
-        if
-            let spreadView = paginationView.currentView as? EPUBSpreadView,
-            await spreadView.go(to: direction, options: options)
-        {
-            on(.moved)
-            return true
+        pendingMoveCount += 1
+        defer {
+            pendingMoveCount -= 1
+            if pendingMoveCount == 0, case .moving = state {
+                on(.moved)
+            }
+        }
+
+        while let spreadView = paginationView.currentView as? EPUBSpreadView {
+            if await spreadView.go(to: direction, options: options) {
+                return true
+            }
+            // Another turn may have left the resource while this one waited for
+            // it to load.
+            if spreadView === paginationView.currentView {
+                break
+            }
         }
 
         let isRTL = (viewModel.readingProgression == .rtl)
@@ -608,7 +630,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             }
         }()
 
-        on(.moved)
+        if !moved {
+            // The last page may still be on its way in, and where the
+            // publication ends is told from the location.
+            await (paginationView.currentView as? EPUBReflowableSpreadView)?.turnEnded()
+            await refreshCurrentLocation()
+        }
         return moved
     }
 
@@ -776,12 +803,19 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// Used to avoid sending twice the same location.
     private var notifiedCurrentLocation: Locator?
 
-    private lazy var updateCurrentLocation = execute(
+    /// Whether the location changed while the navigator was not `idle`.
+    private var needsUpdateCurrentLocation = false
+
+    private func updateCurrentLocation() {
         // If we're not in an `idle` state, we postpone the notification.
-        when: { [weak self] in self?.state == .idle },
-        pollingInterval: 0.1
-    ) { [weak self] in
-        await self?.refreshCurrentLocation()
+        guard state == .idle else {
+            needsUpdateCurrentLocation = true
+            return
+        }
+        needsUpdateCurrentLocation = false
+        Task {
+            await refreshCurrentLocation()
+        }
     }
 
     private func refreshCurrentLocation() async {

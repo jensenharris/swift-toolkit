@@ -36,7 +36,10 @@ window.addEventListener(
 
       pendingResize = window.requestAnimationFrame(function () {
         onLayoutChanged();
-        onScroll();
+        if (!readium.isFixedLayout) {
+          rememberSettledPosition();
+          notifyProgressionsOnNextFrame();
+        }
       });
     });
     observer.observe(document.body);
@@ -93,12 +96,50 @@ var restoredOffset;
  */
 var settledSize;
 
+/**
+ * Offset of the page being turned to, until it is reached.
+ */
+var turnOffset;
+
+/**
+ * Notes that the reader is turning to the page at the given offset, which is
+ * their new position even if the page is laid out differently on the way there.
+ */
+export function willTurnTo(offset) {
+  if (isScrollModeEnabled() || settledSize !== windowSize()) {
+    return;
+  }
+  restoredOffset = undefined;
+  position = {
+    progression: Math.abs(offset) / document.scrollingElement.scrollWidth,
+  };
+  turnOffset = offset;
+  rememberTurnedPage();
+}
+
+/**
+ * Remembers what the page being turned to starts with once it is reached.
+ */
+function rememberTurnedPage() {
+  if (
+    turnOffset === undefined ||
+    Math.abs(window.scrollX - turnOffset) > 1 ||
+    settledSize !== windowSize()
+  ) {
+    return;
+  }
+  rememberPosition();
+  // It isn't new to `rememberSettledPosition()`.
+  restoredOffset = window.scrollX;
+}
+
 function windowSize() {
   return `${window.innerWidth}x${window.innerHeight}`;
 }
 
 function rememberPosition({ range, progression } = {}) {
   restoredOffset = undefined;
+  turnOffset = undefined;
   settledSize = windowSize();
   if (isScrollModeEnabled()) {
     position = undefined;
@@ -120,6 +161,7 @@ const rememberSettledPosition = debounce(100, function () {
 });
 
 function restorePosition() {
+  turnOffset = undefined;
   settledSize = windowSize();
   if (isScrollModeEnabled()) {
     return;
@@ -251,8 +293,16 @@ function onScroll() {
   if (readium.isFixedLayout) {
     return;
   }
+  rememberTurnedPage();
   rememberSettledPosition();
 
+  // The navigator follows the pages from the scroll view.
+  if (isScrollModeEnabled()) {
+    notifyProgressionsOnNextFrame();
+  }
+}
+
+function notifyProgressionsOnNextFrame() {
   lastKnownProgressions = currentProgressions();
   if (!lastKnownProgressions) {
     return;
