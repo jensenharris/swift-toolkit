@@ -76,10 +76,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         /// when implemented.
         public var contentInset: [UIUserInterfaceSizeClass: EPUBContentInsets]
 
-        /// Number of positions (as in `Publication.positionList`) to preload before the current page.
+        /// Number of positions (as in `Publication.positionList`) to preload before the current page,
+        /// up to two resources.
         public var preloadPreviousPositionCount: Int
 
-        /// Number of positions (as in `Publication.positionList`) to preload after the current page.
+        /// Number of positions (as in `Publication.positionList`) to preload after the current page,
+        /// up to three resources.
         public var preloadNextPositionCount: Int
 
         /// Supported HTML decoration templates.
@@ -257,6 +259,17 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     private let loadPositionsByReadingOrder: () async -> ReadResult<[[Locator]]>
     private var positionsByReadingOrder: [[Locator]] = []
 
+    /// Loads `positionsByReadingOrder`, while the first resource is loading too.
+    private lazy var positionsTask: Task<Void, Never> = Task { [weak self, loadPositionsByReadingOrder] in
+        let result = await loadPositionsByReadingOrder()
+        switch result {
+        case let .success(positions):
+            self?.positionsByReadingOrder = positions
+        case let .failure(error):
+            self?.log(.error, DebugError("Failed to load positions.", cause: error))
+        }
+    }
+
     private let viewModel: EPUBNavigatorViewModel
     public var publication: Publication {
         viewModel.publication
@@ -428,29 +441,37 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         if needsReloadSpreadsOnActive {
             needsReloadSpreadsOnActive = false
             reloadSpreads()
+        } else {
+            // Web processes are often terminated in the background.
+            paginationView?.loadMissingViews()
         }
     }
 
     private func initialize() async {
-        do {
-            positionsByReadingOrder = try await loadPositionsByReadingOrder().get()
-        } catch {
-            log(.error, DebugError("Failed to load positions.", cause: error))
-        }
+        _ = positionsTask
 
-        paginationView = makePaginationView(
-            hasPositions: !positionsByReadingOrder.isEmpty
-        )
+        let paginationView = makePaginationView()
+        self.paginationView = paginationView
 
-        paginationView!.frame = view.bounds
-        paginationView!.autoresizingMask = [.flexibleHeight, .flexibleWidth]
-        view.addSubview(paginationView!)
+        paginationView.frame = view.bounds
+        paginationView.autoresizingMask = [.flexibleHeight, .flexibleWidth]
+        view.addSubview(paginationView)
 
         applySettings()
 
         _reloadSpreads()
 
         onInitializedCallbacks.complete()
+
+        // The positions tell how many resources to load around the current one,
+        // which doesn't need to wait for them.
+        await positionsTask.value
+        if !positionsByReadingOrder.isEmpty {
+            paginationView.preload(
+                previousPositionCount: config.preloadPreviousPositionCount,
+                nextPositionCount: config.preloadNextPositionCount
+            )
+        }
     }
 
     private let onInitializedCallbacks = CompletionList()
@@ -566,11 +587,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
 
     private var paginationView: PaginationView?
 
-    private func makePaginationView(hasPositions: Bool) -> PaginationView {
+    private func makePaginationView() -> PaginationView {
         let view = PaginationView(
             frame: .zero,
-            preloadPreviousPositionCount: hasPositions ? config.preloadPreviousPositionCount : 0,
-            preloadNextPositionCount: hasPositions ? config.preloadNextPositionCount : 0,
             isScrollEnabled: isPaginationViewScrollingEnabled
         )
         view.delegate = self
@@ -737,6 +756,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     }
 
     private func refreshCurrentLocation() async {
+        // The location is not complete without the positions.
+        await positionsTask.value
+
         (currentLocation, viewport) = await computeCurrentLocationAndViewport()
 
         if
@@ -1267,7 +1289,20 @@ extension EPUBNavigatorViewController: EPUBSpreadViewDelegate {
     }
 
     func spreadViewDidTerminate(_ spreadView: EPUBSpreadView) {
-        reloadSpreads()
+        guard let paginationView else {
+            return
+        }
+
+        guard paginationView.currentView !== spreadView else {
+            reloadSpreads()
+            return
+        }
+
+        // The current page is fine, only its neighbor needs to be loaded again.
+        paginationView.removeLostView(spreadView)
+        if isActive {
+            paginationView.loadMissingViews()
+        }
     }
 }
 

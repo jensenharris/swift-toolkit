@@ -32,6 +32,10 @@ enum PageLocation: Equatable {
 protocol PageView {
     /// Moves the page to the given internal location.
     func go(to location: PageLocation, animated: Bool) async
+
+    /// Waits for the page to be loaded and drawn where it is now, but no longer
+    /// than `timeout`.
+    func drawn(timeout: TimeInterval) async
 }
 
 protocol PaginationViewDelegate: AnyObject {
@@ -62,8 +66,17 @@ final class PaginationView: UIView, Loggable {
 
     /// Number of positions (as in `Publication.positionList`) to preload before and after the
     /// current page.
-    private let preloadPreviousPositionCount: Int
-    private let preloadNextPositionCount: Int
+    private var preloadPreviousPositionCount = 0
+    private var preloadNextPositionCount = 0
+
+    /// Maximum number of page views to preload before and after the current page, however few
+    /// positions they have. Each one is a web process, and loading a page takes less time than
+    /// turning a few of them.
+    private let maxPreloadedPreviousViewCount = 2
+    private let maxPreloadedNextViewCount = 3
+
+    /// Number of times the page views were lost since the current page was reached.
+    private var lostViewCounts: [Int: Int] = [:]
 
     /// Queue of page index to be loaded next.
     private var loadingIndexQueue: [(index: Int, location: PageLocation)] = []
@@ -105,12 +118,8 @@ final class PaginationView: UIView, Loggable {
 
     init(
         frame: CGRect,
-        preloadPreviousPositionCount: Int,
-        preloadNextPositionCount: Int,
         isScrollEnabled: Bool
     ) {
-        self.preloadPreviousPositionCount = preloadPreviousPositionCount
-        self.preloadNextPositionCount = preloadNextPositionCount
         self.isScrollEnabled = isScrollEnabled
 
         super.init(frame: frame)
@@ -226,20 +235,17 @@ final class PaginationView: UIView, Loggable {
         let location = location ?? (movingBackward ? .end : .start)
 
         currentIndex = index
+        lostViewCounts.removeAll()
 
-        // To make sure that the views the most likely to be visible are loaded first, we first load
-        // the current one, then the next ones and to finish the previous ones.
+        // The current view is loaded before its neighbors.
+        loadingIndexQueue.removeAll()
         scheduleLoadPage(at: index, location: location)
-        let lastIndex = scheduleLoadPages(from: index, upToPositionCount: preloadNextPositionCount, direction: .forward, location: .start)
-        let firstIndex = scheduleLoadPages(from: index, upToPositionCount: preloadPreviousPositionCount, direction: .backward, location: .end)
+        let neighbors = scheduleLoadNeighbors()
 
-        for (i, view) in loadedViews {
-            // Flushes the views that are not needed anymore.
-            guard firstIndex ... lastIndex ~= i else {
-                view.removeFromSuperview()
-                loadedViews.removeValue(forKey: i)
-                continue
-            }
+        // Flushes the views that are not needed anymore, whose web views will show the next ones.
+        for (i, view) in loadedViews where i != index && !neighbors.contains(i) {
+            view.removeFromSuperview()
+            loadedViews.removeValue(forKey: i)
         }
 
         // The current view is there as soon as its index is.
@@ -247,27 +253,63 @@ final class PaginationView: UIView, Loggable {
         loadPages()
     }
 
+    /// Preloads the views around the current one, up to the given number of positions (as in
+    /// `Publication.positionList`) before and after it.
+    func preload(previousPositionCount: Int, nextPositionCount: Int) {
+        preloadPreviousPositionCount = previousPositionCount
+        preloadNextPositionCount = nextPositionCount
+        loadMissingViews()
+    }
+
+    /// Loads the views that should be around the current one, but are not.
+    func loadMissingViews() {
+        guard !isEmpty else {
+            return
+        }
+        scheduleLoadNeighbors { [self] index in
+            // Don't insist when a page keeps losing its view.
+            loadedViews[index] == nil && lostViewCounts[index, default: 0] < 2
+        }
+        loadPages()
+    }
+
+    /// Removes a view which doesn't work anymore.
+    func removeLostView(_ view: UIView) {
+        guard let index = loadedViews.first(where: { $0.value === view })?.key else {
+            return
+        }
+        lostViewCounts[index, default: 0] += 1
+        loadedViews.removeValue(forKey: index)
+        view.removeFromSuperview()
+    }
+
     private func loadPages() {
         loadPagesTask.replace { @MainActor in
-            await loadNextPage()
+            var isCurrentViewDrawn = false
+
+            while !Task.isCancelled, let next = loadingIndexQueue.first {
+                // The neighbors must not take anything from the page which is being waited for.
+                if next.index != currentIndex, !isCurrentViewDrawn {
+                    isCurrentViewDrawn = true
+                    await currentView?.drawn(timeout: 1)
+                    continue
+                }
+
+                loadingIndexQueue.removeFirst()
+                guard let view = loadView(at: next.index) else {
+                    break
+                }
+                await view.go(to: next.location, animated: false)
+            }
+
+            guard !Task.isCancelled else {
+                return
+            }
             delegate?.paginationViewDidUpdateViews(self)
         }
     }
 
     private var loadPagesTask: Task<Void, Never>?
-
-    private func loadNextPage() async {
-        guard let (index, location) = loadingIndexQueue.popFirst() else {
-            return
-        }
-
-        guard let view = loadView(at: index) else {
-            return
-        }
-
-        await view.go(to: location, animated: false)
-        await loadNextPage()
-    }
 
     @discardableResult
     private func loadView(at index: Int) -> (UIView & PageView)? {
@@ -283,43 +325,45 @@ final class PaginationView: UIView, Loggable {
         return loadedViews[index]
     }
 
-    /// Queue views to be loaded until reaching the given number of pre-loaded positions.
+    /// Queue the views around the current one, the closest first.
     ///
-    /// - Parameters:
-    ///   - positionCount: Number of positions to pre-load before stopping.
-    ///   - sourceIndex: Starting page index from which to pre-load the views.
-    ///   - direction: The direction in which to load the views from the sourceIndex.
-    /// - Returns: The last page index to be loaded after reaching the requested number of positions.
-    private func scheduleLoadPages(from sourceIndex: Int, upToPositionCount positionCount: Int, direction: PageIndexDirection, location: PageLocation) -> Int {
-        let index = sourceIndex + direction.rawValue
-        guard
-            positionCount > 0,
-            scheduleLoadPage(at: index, location: location),
-            let indexPositionCount = delegate?.paginationView(self, positionCountAtIndex: index)
-        else {
-            return sourceIndex
-        }
+    /// - Parameter isIncluded: Whether to load the view at the given index.
+    /// - Returns: The indices of all the views that should be around the current one.
+    @discardableResult
+    private func scheduleLoadNeighbors(where isIncluded: (Int) -> Bool = { _ in true }) -> [Int] {
+        let nextIndices = preloadedIndices(.forward, positionCount: preloadNextPositionCount, maxViewCount: maxPreloadedNextViewCount)
+        let previousIndices = preloadedIndices(.backward, positionCount: preloadPreviousPositionCount, maxViewCount: maxPreloadedPreviousViewCount)
 
-        return scheduleLoadPages(
-            from: index,
-            upToPositionCount: positionCount - indexPositionCount,
-            direction: direction,
-            location: location
-        )
+        for distance in 0 ..< max(nextIndices.count, previousIndices.count) {
+            if let index = nextIndices.getOrNil(distance), isIncluded(index) {
+                scheduleLoadPage(at: index, location: .start)
+            }
+            if let index = previousIndices.getOrNil(distance), isIncluded(index) {
+                scheduleLoadPage(at: index, location: .end)
+            }
+        }
+        return nextIndices + previousIndices
+    }
+
+    /// Returns the indices to preload in the given `direction` from the current one, until reaching
+    /// `positionCount` positions or `maxViewCount` views.
+    private func preloadedIndices(_ direction: PageIndexDirection, positionCount: Int, maxViewCount: Int) -> [Int] {
+        var indices: [Int] = []
+        var positionCount = positionCount
+        var index = currentIndex + direction.rawValue
+
+        while positionCount > 0, indices.count < maxViewCount, 0 ..< pageCount ~= index {
+            indices.append(index)
+            positionCount -= delegate?.paginationView(self, positionCountAtIndex: index) ?? 0
+            index += direction.rawValue
+        }
+        return indices
     }
 
     /// Queue a page to be loaded at the given index, if it's not already loaded.
-    ///
-    /// - Returns: Whether page is or will be loaded.
-    @discardableResult
-    private func scheduleLoadPage(at index: Int, location: PageLocation) -> Bool {
-        guard 0 ..< pageCount ~= index else {
-            return false
-        }
-
+    private func scheduleLoadPage(at index: Int, location: PageLocation) {
         loadingIndexQueue.removeAll { $0.index == index }
         loadingIndexQueue.append((index: index, location: location))
-        return true
     }
 
     private enum PageIndexDirection: Int {
@@ -343,11 +387,11 @@ final class PaginationView: UIView, Loggable {
         let shouldAnimate = options.animated && !UIAccessibility.isReduceMotionEnabled
 
         if currentIndex == index {
-            await scrollToView(at: index, location: location, animated: shouldAnimate)
+            await currentView?.go(to: location, animated: shouldAnimate)
         } else if abs(currentIndex - index) == 1 {
             await slideToView(at: index, location: location, animated: shouldAnimate)
         } else {
-            await fadeToView(at: index, location: location, animated: shouldAnimate)
+            await jumpToView(at: index, location: location, animated: shouldAnimate)
         }
         return true
     }
@@ -363,13 +407,7 @@ final class PaginationView: UIView, Loggable {
         //    `setCurrentIndex()`, but we want to keep it on the screen during
         //    the animation.
         // 2. A workaround for visual glitches, see https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
-        let snapshot = snapshotView(afterScreenUpdates: false)
-        if let snapshot {
-            snapshot.frame = bounds
-            addSubview(snapshot)
-        } else {
-            log(.warning, "Could not take a snapshot before sliding to view at index \(index); page transition may flash")
-        }
+        let snapshot = addSnapshot()
 
         isAnimatingContentOffset = true
         scrollView.isScrollEnabled = false
@@ -391,46 +429,45 @@ final class PaginationView: UIView, Loggable {
             }
         } else {
             scrollView.contentOffset = targetOffset
-        }
 
-        // There are visual glitches when scrolling web views into view.
-        // To prevent these, we wait a few ms before removing the snapshot.
-        // See https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
-        if !animated {
-            try? await Task.sleep(seconds: 0.1)
+            // There are visual glitches when scrolling web views into view.
+            // To prevent these, we wait for the page before removing the snapshot.
+            // See https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
+            await currentView?.drawn(timeout: snapshotTimeout)
         }
     }
 
-    private func fadeToView(at index: Int, location: PageLocation, animated: Bool) async {
-        func fade(to alpha: CGFloat) async {
-            await animate(duration: animated ? 0.15 : 0) {
-                self.alpha = alpha
-            }
-        }
-
-        await fade(to: 0)
-        await scrollToView(at: index, location: location, animated: false)
-        await fade(to: 1)
-    }
-
-    private func scrollToView(at index: Int, location: PageLocation, animated: Bool) async {
-        guard currentIndex != index else {
-            if let view = currentView {
-                await view.go(to: location, animated: animated)
-            }
-            return
-        }
+    /// Goes straight to a distant view, which most likely needs to be loaded.
+    private func jumpToView(at index: Int, location: PageLocation, animated: Bool) async {
+        // The page we leave stays on the screen until the next one is ready, instead of going
+        // through a blank page.
+        let snapshot = addSnapshot()
 
         scrollView.isScrollEnabled = isScrollEnabled
         setCurrentIndex(index, location: location)
+        scrollView.contentOffset.x = xOffsetForIndex(index)
 
-        scrollView.scrollRectToVisible(CGRect(
-            origin: CGPoint(
-                x: xOffsetForIndex(index),
-                y: scrollView.contentOffset.y
-            ),
-            size: scrollView.frame.size
-        ), animated: animated)
+        await currentView?.drawn(timeout: snapshotTimeout)
+
+        await animate(duration: animated ? 0.2 : 0) {
+            snapshot?.alpha = 0
+        }
+        snapshot?.removeFromSuperview()
+    }
+
+    /// How long to keep showing the previous page when the next one is slow to load. After that, a
+    /// blank page tells that the request was heard.
+    private let snapshotTimeout: TimeInterval = 0.5
+
+    /// Covers the page views with a picture of what they show now.
+    private func addSnapshot() -> UIView? {
+        guard let snapshot = snapshotView(afterScreenUpdates: false) else {
+            log(.warning, "Could not take a snapshot before moving to another view; the page transition may flash")
+            return nil
+        }
+        snapshot.frame = bounds
+        addSubview(snapshot)
+        return snapshot
     }
 
     private func animate(duration: TimeInterval, animations: @escaping () -> Void) async {
