@@ -31,6 +31,15 @@ final class WebView: WKWebView {
     /// Set while the web view belongs to a publication.
     var editingActions: EditingActionsController?
 
+    /// Whether the user can select text, and drag links and pictures.
+    var allowsTextInteraction = true {
+        didSet {
+            // WebKit checks it at the start of each gesture.
+            configuration.preferences.isTextInteractionEnabled = allowsTextInteraction
+            setupDragAndDrop()
+        }
+    }
+
     /// Layout of the pages shown in this web view, once there was one. It can't
     /// change, because a reflowable page removes gesture recognizers for good.
     var layout: Layout?
@@ -241,7 +250,7 @@ final class WebView: WKWebView {
     }
 
     private func setupDragAndDrop() {
-        if window != nil, editingActions?.canCopy != true {
+        if window != nil, !allowsTextInteraction || editingActions?.canCopy != true {
             guard
                 let webScrollView = subviews.first(where: { $0 is UIScrollView }),
                 let contentView = webScrollView.subviews.first(where: { $0.interactions.count > 1 }),

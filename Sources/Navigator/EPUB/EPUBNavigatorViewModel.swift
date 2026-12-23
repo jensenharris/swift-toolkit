@@ -83,6 +83,7 @@ enum EPUBScriptScope {
             publication: publication
         )
 
+        allowsTextInteraction = config.allowsTextInteraction
         preferences = config.preferences
         settings = EPUBSettings(publication: publication, config: config)
 
@@ -148,7 +149,23 @@ enum EPUBScriptScope {
             webView.isReusable = false
         }
         webView.editingActions = editingActions
+        webView.allowsTextInteraction = !blocksTextInteraction
         return webView
+    }
+
+    // MARK: - Text interaction
+
+    /// See ``EPUBNavigatorViewController/Configuration/allowsTextInteraction``.
+    var allowsTextInteraction: Bool
+
+    /// Whether a long press must do nothing.
+    var blocksTextInteraction: Bool {
+        #if targetEnvironment(macCatalyst)
+            // Text is selected with the pointer, which nobody does by accident.
+            false
+        #else
+            !allowsTextInteraction
+        #endif
     }
 
     private var needsInvalidatePagination = false

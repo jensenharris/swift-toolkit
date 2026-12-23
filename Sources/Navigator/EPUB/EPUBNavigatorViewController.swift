@@ -95,6 +95,14 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         /// See https://readium.org/readium-css/docs/CSS19-api.html#reading-system-styles
         public var readiumCSSRSProperties: CSSRSProperties
 
+        /// Whether a long press on the content selects text, or opens the menu of a link or picture.
+        ///
+        /// When false, a long press does nothing at all. Taps, swipes and accessibility features
+        /// are not affected, nor is Mac Catalyst, where text is selected with the pointer.
+        ///
+        /// It can be changed later with ``EPUBNavigatorViewController/allowsTextInteraction``.
+        public var allowsTextInteraction: Bool
+
         /// Logs the state changes when true.
         public var debugState: Bool
 
@@ -112,6 +120,7 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             decorationTemplates: [Decoration.Style.Id: HTMLDecorationTemplate] = HTMLDecorationTemplate.defaultTemplates(),
             fontFamilyDeclarations: [AnyHTMLFontFamilyDeclaration] = [],
             readiumCSSRSProperties: CSSRSProperties = CSSRSProperties(),
+            allowsTextInteraction: Bool = true,
             debugState: Bool = false
         ) {
             self.preferences = preferences
@@ -124,6 +133,7 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             self.decorationTemplates = decorationTemplates
             self.fontFamilyDeclarations = fontFamilyDeclarations
             self.readiumCSSRSProperties = readiumCSSRSProperties
+            self.allowsTextInteraction = allowsTextInteraction
             self.debugState = debugState
         }
 
@@ -277,6 +287,25 @@ open class EPUBNavigatorViewController: InputObservableViewController,
 
     var config: Configuration {
         viewModel.config
+    }
+
+    /// Whether a long press on the content selects text, or opens the menu of a
+    /// link or picture.
+    ///
+    /// Changing it applies to the pages already loaded too, and clears the
+    /// current selection if needed.
+    public var allowsTextInteraction: Bool {
+        get { viewModel.allowsTextInteraction }
+        set {
+            guard newValue != viewModel.allowsTextInteraction else {
+                return
+            }
+            viewModel.allowsTextInteraction = newValue
+
+            for (_, view) in paginationView?.loadedViews ?? [:] {
+                (view as? EPUBSpreadView)?.textInteractionDidChange()
+            }
+        }
     }
 
     /// Gets ready to open a publication faster.

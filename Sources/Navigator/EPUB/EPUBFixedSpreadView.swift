@@ -118,8 +118,26 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
     }
 
     override func spreadDidLoad() async {
+        if viewModel.blocksTextInteraction {
+            await updateTouchCallout()
+        }
         await nextFrames()
         completeGoTo()
+    }
+
+    override func textInteractionDidChange() {
+        super.textInteractionDidChange()
+        Task { await updateTouchCallout() }
+    }
+
+    /// Sets whether a long press on a link or a picture opens a menu. It never
+    /// does in reflowable resources, thanks to Readium CSS.
+    ///
+    /// We don't use `allowsLinkPreview` for this, because WebKit then follows a
+    /// link at the end of a long press on it.
+    private func updateTouchCallout() async {
+        let value = viewModel.blocksTextInteraction ? "none" : ""
+        await evaluateScript("document.documentElement.style.setProperty('-webkit-touch-callout', '\(value)', 'important');")
     }
 
     override func clear() {
@@ -134,6 +152,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
         goToContinuations.removeAll()
     }
 
+    @discardableResult
     override func evaluateScript(_ script: String, inHREF href: AnyURL? = nil) async -> Result<Any, any Error> {
         let href = href?.string ?? ""
         let script = "spread.eval('\(href)', `\(script.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "`", with: "\\`"))`);"

@@ -295,7 +295,50 @@ class EPUBSpreadView: UIView, Loggable, PageView {
             event.targetElement = targetElement
         }
 
+        didReceive(event)
+    }
+
+    /// Touches which didn't move since they started.
+    private var stillTouches: [AnyHashable: (start: TimeInterval, location: CGPoint)] = [:]
+
+    private func didReceive(_ event: PointerEvent) {
+        var event = event
+
+        if viewModel.blocksTextInteraction, case let .touch(touch) = event.pointer {
+            let now = ProcessInfo.processInfo.systemUptime
+
+            switch event.phase {
+            case .down:
+                stillTouches[touch.id] = (start: now, location: event.location)
+            case .move:
+                if let start = stillTouches[touch.id]?.location, hypot(event.location.x - start.x, event.location.y - start.y) > 10 {
+                    stillTouches[touch.id] = nil
+                }
+            case .up:
+                // Without a selection to interrupt it, a long press would end
+                // like a tap.
+                if let touch = stillTouches.removeValue(forKey: touch.id), now - touch.start >= 0.5 {
+                    event.phase = .cancel
+                }
+            case .cancel:
+                stillTouches[touch.id] = nil
+            }
+        }
+
         delegate?.spreadView(self, didReceive: event)
+    }
+
+    /// Called when ``EPUBNavigatorViewModel/blocksTextInteraction`` changes.
+    func textInteractionDidChange() {
+        guard !isCleared else {
+            return
+        }
+        stillTouches.removeAll()
+        webView.allowsTextInteraction = !viewModel.blocksTextInteraction
+
+        if viewModel.blocksTextInteraction {
+            Task { await evaluateScript("window.getSelection().removeAllRanges();") }
+        }
     }
 
     /// Parses the target element JSON produced by `extractTargetElement()` in
@@ -433,7 +476,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
     private func on(_ phase: PointerEvent.Phase, touches: Set<UITouch>, event: UIEvent?) {
         for touch in touches {
-            delegate?.spreadView(self, didReceive: PointerEvent(
+            didReceive(PointerEvent(
                 pointer: Pointer(touch: touch, event: event),
                 phase: phase,
                 location: touch.location(in: self),
