@@ -34,6 +34,13 @@ protocol PageView {
     func go(to location: PageLocation, animated: Bool) async
 }
 
+/// A page view which knows when it is drawn.
+protocol DrawnPageView {
+    /// Waits for the page to be drawn as it is now, which it is not while out
+    /// of view.
+    func drawn() async
+}
+
 protocol PaginationViewDelegate: AnyObject {
     /// Creates the page view for the page at given index.
     func paginationView(_ paginationView: PaginationView, pageViewAtIndex index: Int) -> (UIView & PageView)?
@@ -96,7 +103,12 @@ final class PaginationView: UIView, Loggable {
     /// Set while a transition animation is in progress to prevent
     /// `layoutSubviews` from resetting `contentOffset` and interrupting the
     /// animation.
-    private var isAnimatingContentOffset = false
+    private var isAnimatingContentOffset: Bool {
+        slideSnapshot != nil
+    }
+
+    /// What the view showed before the slide in progress, if any.
+    private var slideSnapshot: UIView?
 
     /// Allows the scroll view to scroll.
     var isScrollEnabled: Bool {
@@ -224,6 +236,10 @@ final class PaginationView: UIView, Loggable {
 
         currentIndex = index
 
+        // What was left to load around the previous page is scheduled again
+        // below if it is still needed.
+        loadingIndexQueue.removeAll()
+
         // To make sure that the views the most likely to be visible are loaded first, we first load
         // the current one, then the next ones and to finish the previous ones.
         scheduleLoadPage(at: index, location: location)
@@ -246,7 +262,25 @@ final class PaginationView: UIView, Loggable {
 
     private func loadPages() {
         loadPagesTask.replace { @MainActor in
-            await loadNextPage()
+            if loadingIndexQueue.first?.index == currentIndex {
+                await loadNextPage()
+                guard !Task.isCancelled else {
+                    return
+                }
+                // The location doesn't depend on the pages around this one.
+                delegate?.paginationViewDidUpdateViews(self)
+
+                // Making the other web views holds up the main thread, which
+                // this page needs to come into view.
+                await (currentView as? DrawnPageView)?.drawn()
+            }
+
+            while !Task.isCancelled, !loadingIndexQueue.isEmpty {
+                await loadNextPage()
+            }
+            guard !Task.isCancelled else {
+                return
+            }
             delegate?.paginationViewDidUpdateViews(self)
         }
     }
@@ -254,16 +288,16 @@ final class PaginationView: UIView, Loggable {
     private var loadPagesTask: Task<Void, Never>?
 
     private func loadNextPage() async {
-        guard let (index, location) = loadingIndexQueue.popFirst() else {
+        guard let (index, location) = loadingIndexQueue.first else {
             return
         }
 
-        guard let view = loadView(at: index) else {
-            return
-        }
+        await loadView(at: index)?.go(to: location, animated: false)
 
-        await view.go(to: location, animated: false)
-        await loadNextPage()
+        // Otherwise the queue belongs to the task that replaced this one.
+        if !Task.isCancelled {
+            loadingIndexQueue.removeFirst()
+        }
     }
 
     @discardableResult
@@ -360,21 +394,25 @@ final class PaginationView: UIView, Loggable {
         //    `setCurrentIndex()`, but we want to keep it on the screen during
         //    the animation.
         // 2. A workaround for visual glitches, see https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
-        let snapshot = snapshotView(afterScreenUpdates: false)
-        if let snapshot {
-            snapshot.frame = bounds
-            addSubview(snapshot)
-        } else {
-            log(.warning, "Could not take a snapshot before sliding to view at index \(index); page transition may flash")
-        }
+        let snapshot = snapshotView(afterScreenUpdates: false) ?? UIView()
+        snapshot.frame = bounds
+        addSubview(snapshot)
 
-        isAnimatingContentOffset = true
+        // A slide still in progress ends here, as this one starts from a
+        // snapshot of it.
+        if let slideSnapshot {
+            slideSnapshot.removeFromSuperview()
+            scrollView.layer.removeAllAnimations()
+        }
+        slideSnapshot = snapshot
         scrollView.isScrollEnabled = false
 
         defer {
-            snapshot?.removeFromSuperview()
-            isAnimatingContentOffset = false
-            scrollView.isScrollEnabled = isScrollEnabled
+            snapshot.removeFromSuperview()
+            if slideSnapshot === snapshot {
+                slideSnapshot = nil
+                scrollView.isScrollEnabled = isScrollEnabled
+            }
         }
 
         setCurrentIndex(index, location: location)
@@ -383,18 +421,22 @@ final class PaginationView: UIView, Loggable {
 
         if animated {
             await animate(duration: 0.3) {
-                snapshot?.transform = CGAffineTransform(translationX: translationX, y: 0)
+                snapshot.transform = CGAffineTransform(translationX: translationX, y: 0)
                 self.scrollView.contentOffset = targetOffset
             }
         } else {
             scrollView.contentOffset = targetOffset
         }
 
-        // There are visual glitches when scrolling web views into view.
-        // To prevent these, we wait a few ms before removing the snapshot.
+        // Web views only draw what is in view of the scroll view around them,
+        // so there is nothing under the snapshot at first.
         // See https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
         if !animated {
-            try? await Task.sleep(seconds: 0.1)
+            if let page = currentView as? DrawnPageView {
+                await page.drawn()
+            } else {
+                try? await Task.sleep(seconds: 0.1)
+            }
         }
     }
 
