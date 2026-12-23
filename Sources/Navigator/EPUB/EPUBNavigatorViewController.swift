@@ -975,6 +975,16 @@ extension EPUBNavigatorViewController: EPUBNavigatorViewModelDelegate {
     }
 
     func epubNavigatorViewModel(_ viewModel: EPUBNavigatorViewModel, runScript script: String, in scope: EPUBScriptScope) {
+        // In the same turn, so that settings that go with a new size of the view
+        // are drawn along with it.
+        if case .loadedResources = scope, state != .initializing, let paginationView = paginationView {
+            let current = paginationView.currentIndex
+            for (_, view) in paginationView.loadedViews.sorted(by: { abs($0.key - current) < abs($1.key - current) }) {
+                (view as? EPUBSpreadView)?.runScript(script)
+            }
+            return
+        }
+
         Task {
             await initialized()
 

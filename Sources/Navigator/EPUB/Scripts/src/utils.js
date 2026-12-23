@@ -87,8 +87,19 @@ var position;
  */
 var restoredOffset;
 
+/**
+ * The size of the window `position` was last seen at. While the window is changing size, it
+ * keeps for a moment the offset it had at the old one, which is no place the reader went to.
+ */
+var settledSize;
+
+function windowSize() {
+  return `${window.innerWidth}x${window.innerHeight}`;
+}
+
 function rememberPosition({ range, progression } = {}) {
   restoredOffset = undefined;
+  settledSize = windowSize();
   if (isScrollModeEnabled()) {
     position = undefined;
     return;
@@ -103,12 +114,13 @@ function rememberPosition({ range, progression } = {}) {
 }
 
 const rememberSettledPosition = debounce(100, function () {
-  if (window.scrollX !== restoredOffset) {
+  if (window.scrollX !== restoredOffset && settledSize === windowSize()) {
     rememberPosition();
   }
 });
 
 function restorePosition() {
+  settledSize = windowSize();
   if (isScrollModeEnabled()) {
     return;
   }

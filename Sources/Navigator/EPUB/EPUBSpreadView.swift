@@ -436,6 +436,20 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         timeout.cancel()
     }
 
+    /// Evaluates the given JavaScript into the resource's HTML page, now if it
+    /// is loaded.
+    func runScript(_ script: String) {
+        guard isSpreadLoaded else {
+            Task { await evaluateScript(script) }
+            return
+        }
+        webView.evaluateJavaScript(script) { [weak self] _, error in
+            if let error = error {
+                self?.log(.error, error)
+            }
+        }
+    }
+
     /// Runs the body of an asynchronous JavaScript function in the resource's
     /// HTML page, and waits for it to finish.
     func runAsyncScript(_ body: String) async {
