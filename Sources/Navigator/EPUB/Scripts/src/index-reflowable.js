@@ -7,8 +7,12 @@
 // Script used for reflowable resources.
 
 import "./index";
+import { updateSettingClasses } from "./utils";
 
 window.readium.isReflowable = true;
+
+// Before anything is laid out.
+updateSettingClasses();
 
 // Once `index-reflowable.js` is being executed, this means that the spread is
 // starting to load, so it's the right time to send out the `spreadLoadStarted`

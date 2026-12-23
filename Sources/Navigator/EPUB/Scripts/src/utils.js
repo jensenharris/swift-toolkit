@@ -489,8 +489,9 @@ export function rangeFromLocator(locator) {
 
 export function setCSSProperties(properties) {
   for (const name in properties) {
-    setProperty(name, properties[name]);
+    setStyleProperty(name, properties[name]);
   }
+  updateSettingClasses();
   if (readium.isReflowable && document.readyState === "complete") {
     onLayoutChanged();
   }
@@ -498,21 +499,69 @@ export function setCSSProperties(properties) {
 
 // For setting user setting.
 export function setProperty(key, value) {
-  if (value === null) {
-    removeProperty(key);
-  } else {
-    var root = document.documentElement;
-    // The `!important` annotation is added with `setProperty()` because if
-    // it's part of the `value`, it will be ignored by the Web View.
-    root.style.setProperty(key, value, "important");
-  }
+  setStyleProperty(key, value);
+  updateSettingClasses();
 }
 
 // For removing user setting.
 export function removeProperty(key) {
-  var root = document.documentElement;
+  setProperty(key, null);
+}
 
-  root.style.removeProperty(key);
+function setStyleProperty(key, value) {
+  const style = document.documentElement.style;
+  if (value === null) {
+    style.removeProperty(key);
+  } else {
+    // The `!important` annotation is added with `setProperty()` because if
+    // it's part of the `value`, it will be ignored by the Web View.
+    style.setProperty(key, value, "important");
+  }
+}
+
+/**
+ * The classes of the root which stand for the user settings in its style.
+ */
+var settingClasses = [];
+
+/**
+ * Updates the classes Readium CSS applies the user settings by, for example `readium-night-on`,
+ * `readium-lineHeight` and `readium-textAlign-left`.
+ *
+ * As published, Readium CSS looks for the settings in the text of the root's style instead, with
+ * selectors like `:root[style*="readium-night-on"] p`. Doing so for every rule and every element
+ * took most of the time spent on the styles of a chapter.
+ */
+export function updateSettingClasses() {
+  const root = document.documentElement;
+  if (!root?.style) {
+    return;
+  }
+
+  const classes = [];
+  for (const property of root.style) {
+    if (!property.startsWith("--USER__")) {
+      continue;
+    }
+    const name = property.replace("--USER__", "");
+    const value = root.style.getPropertyValue(property).trim();
+    classes.push(`readium-${name}`);
+    if (/^readium-\w+-on$/.test(value)) {
+      classes.push(value);
+    } else if (name === "colCount" || name === "textAlign") {
+      classes.push(`readium-${name}-${value}`);
+    } else if (name === "fontFamily") {
+      for (const font of ["AccessibleDfA", "IA Writer Duospace"]) {
+        if (value.includes(font)) {
+          classes.push(`readium-font-${font.replaceAll(" ", "")}`);
+        }
+      }
+    }
+  }
+
+  root.classList.remove(...settingClasses.filter((c) => !classes.includes(c)));
+  root.classList.add(...classes);
+  settingClasses = classes;
 }
 
 /// Toolkit

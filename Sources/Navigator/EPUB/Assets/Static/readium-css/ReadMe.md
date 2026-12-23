@@ -1,3 +1,18 @@
+# Changes from the published Readium CSS
+
+The published stylesheets look for each user setting in the text of the root's `style` attribute, with selectors like `:root[style*="readium-night-on"] p`. WebKit searches that text again for every rule and every element, which took most of the time spent on the styles of a chapter.
+
+In the `ReadiumCSS-after.css` files of this folder the settings are classes of the root instead, which `updateSettingClasses()` in `Scripts/src/utils.js` keeps up to date:
+
+| Published selector | Selector here |
+| --- | --- |
+| `[style*="readium-night-on"]` | `.readium-night-on` |
+| `[style*="--USER__lineHeight"]` | `.readium-lineHeight` |
+| `[style*="--USER__textAlign: left"]` | `.readium-textAlign-left` |
+| `[style*="AccessibleDfA"]` | `.readium-font-AccessibleDfA` |
+
+The specificity is the same. `:where([style])` turns the settings off for as long as the root has no `style`, as before. Do the same again after updating Readium CSS.
+
 # Dealing with Languages/scripts
 
 You’ll find default stylesheets at the root of this folder, and languages/script-specific ones in their dedicated folder.
