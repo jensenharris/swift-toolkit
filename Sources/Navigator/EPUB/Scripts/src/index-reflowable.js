@@ -7,8 +7,12 @@
 // Script used for reflowable resources.
 
 import "./index";
+import { updateSettingClasses } from "./utils";
 
 window.readium.isReflowable = true;
+
+// Before anything is laid out.
+updateSettingClasses();
 
 // Once `index-reflowable.js` is being executed, this means that the spread is
 // starting to load, so it's the right time to send out the `spreadLoadStarted`
@@ -18,11 +22,8 @@ window.readium.isReflowable = true;
 webkit.messageHandlers.spreadLoadStarted.postMessage({});
 
 window.addEventListener("load", function () {
-  // Notifies native code that the page is loaded after it is rendered.
-  // Waiting for the next animation frame seems to do the trick to make sure the page is fully rendered.
-  window.requestAnimationFrame(function () {
-    webkit.messageHandlers.spreadLoaded.postMessage({});
-  });
+  // Native code then waits for `layOut()` and `drawn()` itself.
+  webkit.messageHandlers.spreadLoaded.postMessage({});
 
   // Setups the `viewport` meta tag to disable zooming.
   let meta = document.createElement("meta");

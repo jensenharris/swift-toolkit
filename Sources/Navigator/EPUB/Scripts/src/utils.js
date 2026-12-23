@@ -21,34 +21,68 @@ window.addEventListener(
   false
 );
 
-// Notify native code that the page has loaded.
+// Lays out what depends on the size of the page, each time it changes. Observers are called
+// between the layout and the drawing of a page, so that another one never shows.
 window.addEventListener(
   "load",
   function () {
-    var pendingResize;
+    if (!readium.isReflowable) {
+      return;
+    }
     const observer = new ResizeObserver(() => {
-      if (pendingResize) {
-        window.cancelAnimationFrame(pendingResize);
-      }
-
-      // Before this layout is drawn, so that it never shows another page.
-      restorePosition();
-
-      pendingResize = window.requestAnimationFrame(function () {
-        onLayoutChanged();
-        if (!readium.isFixedLayout) {
-          rememberSettledPosition();
-          notifyProgressionsOnNextFrame();
-        }
-      });
+      settleLayout();
+      rememberSettledPosition();
+      notifyProgressionsOnNextFrame();
     });
     observer.observe(document.body);
+
+    // There's no use in laying out the text before `layOut()` does it with the right fonts.
+    if (document.fonts.status === "loading") {
+      document.body.style.setProperty(
+        "content-visibility",
+        "hidden",
+        "important"
+      );
+    }
   },
   false
 );
 
-function onLayoutChanged() {
-  appendVirtualColumnIfNeeded();
+/**
+ * The frame which will settle the layout after a change to the settings.
+ */
+var settlingFrame;
+
+/**
+ * Settles the layout before the next frame is drawn.
+ *
+ * New margins often come with a new size of the window, and a chapter takes a while to lay out.
+ * By then both are here and need only one layout.
+ */
+function settleLayoutInNextFrame() {
+  if (!settlingFrame) {
+    settlingFrame = window.requestAnimationFrame(settleLayout);
+    // Frames stop while the page is out of view.
+    setTimeout(settlePendingLayout, 100);
+  }
+}
+
+/**
+ * Settles the layout now if it's about to be. To be called before using the current offset.
+ */
+export function settlePendingLayout() {
+  if (settlingFrame) {
+    settleLayout();
+  }
+}
+
+/**
+ * Puts the current page back in place in a resource which was laid out differently.
+ */
+function settleLayout() {
+  window.cancelAnimationFrame(settlingFrame);
+  settlingFrame = undefined;
+  evenOutColumns();
   restorePosition();
 }
 
@@ -57,14 +91,60 @@ function wait(milliseconds) {
 }
 
 /**
+ * Asks for the fonts of the text as soon as its styles are here.
+ *
+ * WebKit would only ask for them while laying out the text, and lay all of it out again once they
+ * are here.
+ */
+function requestFonts() {
+  const fonts = new Set();
+  for (const element of document.querySelectorAll("body, body *")) {
+    const { fontStyle, fontWeight, fontFamily } =
+      window.getComputedStyle(element);
+    fonts.add(`${fontStyle} ${fontWeight} 1em ${fontFamily}`);
+  }
+  for (const font of fonts) {
+    // A font which can't be loaded leaves the text in another one.
+    document.fonts.load(font).catch(() => {});
+  }
+}
+
+var hasRequestedFonts = false;
+
+function requestFontsOnceStyled() {
+  const links = document.querySelectorAll('link[rel~="stylesheet"]');
+  if (!hasRequestedFonts && Array.from(links).every((link) => link.sheet)) {
+    hasRequestedFonts = true;
+    requestFonts();
+  }
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  if (readium.isReflowable) {
+    requestFontsOnceStyled();
+    // The event of each stylesheet, which doesn't bubble.
+    document.addEventListener("load", requestFontsOnceStyled, true);
+  }
+});
+
+/**
  * Lays out the resource with its fonts, after which a location is where it will stay.
  */
 export async function layOut() {
-  // Reading a size lays out the page, which is what makes it ask for its fonts.
-  document.scrollingElement.scrollWidth;
   // A font that never arrives only leaves the text in another one.
-  await Promise.race([document.fonts.ready, wait(1000)]);
-  appendVirtualColumnIfNeeded();
+  const deadline = wait(1000);
+  await loadedFonts(deadline);
+  document.body.style.removeProperty("content-visibility");
+  // Reading a size lays out the page, which makes it ask for any font missed so far.
+  document.scrollingElement.scrollWidth;
+  await loadedFonts(deadline);
+  evenOutColumns();
+}
+
+async function loadedFonts(deadline) {
+  if (document.fonts.status === "loading") {
+    await Promise.race([document.fonts.ready, deadline]);
+  }
 }
 
 /**
@@ -155,6 +235,7 @@ function rememberPosition({ range, progression } = {}) {
 }
 
 const rememberSettledPosition = debounce(100, function () {
+  settlePendingLayout();
   if (window.scrollX !== restoredOffset && settledSize === windowSize()) {
     rememberPosition();
   }
@@ -226,30 +307,44 @@ function offsetOfRect(rect) {
 }
 
 /**
- * Having an odd number of columns when displaying two columns per screen causes snapping and page
- * turning issues. To fix this, we insert a blank virtual column at the end of the resource.
+ * An invisible point which extends the resource when it's away from the edge.
+ *
+ * It's in the page from before the first layout and out of the flow of the text, because
+ * adding, removing or moving anything in there lays out the whole resource again.
  */
-function appendVirtualColumnIfNeeded() {
-  const id = "readium-virtual-page";
-  var virtualCol = document.getElementById(id);
+const endPoint = document.createElement("div");
+endPoint.id = "readium-end-point";
+endPoint.style.cssText =
+  "all: initial; position: absolute; top: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none;";
+
+document.addEventListener("DOMContentLoaded", function () {
+  if (readium.isReflowable) {
+    document.documentElement.appendChild(endPoint);
+    moveEndPoint(0);
+  }
+});
+
+function moveEndPoint(offset) {
+  const rtl = isRTL();
+  endPoint.style.left = rtl ? "auto" : `${offset}px`;
+  endPoint.style.right = rtl ? `${offset}px` : "auto";
+}
+
+/**
+ * Having an odd number of columns when displaying two columns per screen causes snapping and page
+ * turning issues. To fix this, we make room for a blank column at the end of the resource.
+ */
+function evenOutColumns() {
+  moveEndPoint(0);
   if (isScrollModeEnabled() || getColumnCountPerScreen() != 2) {
-    virtualCol?.remove();
-  } else {
-    var documentWidth = document.scrollingElement.scrollWidth;
-    var pageWidth = window.innerWidth;
-    var colCount = documentWidth / pageWidth;
-    var hasOddColCount = (Math.round(colCount * 2) / 2) % 1 > 0.1;
-    if (hasOddColCount) {
-      if (virtualCol) {
-        virtualCol.remove();
-      } else {
-        virtualCol = document.createElement("div");
-        virtualCol.setAttribute("id", id);
-        virtualCol.style.breakBefore = "column";
-        virtualCol.innerHTML = "&#8203;"; // zero-width space
-        document.body.appendChild(virtualCol);
-      }
-    }
+    return;
+  }
+  const pageWidth = window.innerWidth;
+  const columnCount = Math.round(
+    document.scrollingElement.scrollWidth / (pageWidth / 2)
+  );
+  if (columnCount % 2 === 1) {
+    moveEndPoint(((columnCount + 1) / 2) * pageWidth - 1);
   }
 }
 
@@ -270,6 +365,7 @@ window.addEventListener("scroll", onScroll);
  * The first and last progressions in view, or nothing if the window is hidden.
  */
 export function currentProgressions() {
+  settlePendingLayout();
   const root = document.scrollingElement;
   if (root.scrollWidth === 0 || root.scrollHeight === 0) {
     return undefined;
@@ -539,30 +635,79 @@ export function rangeFromLocator(locator) {
 
 export function setCSSProperties(properties) {
   for (const name in properties) {
-    setProperty(name, properties[name]);
+    setStyleProperty(name, properties[name]);
   }
+  updateSettingClasses();
   if (readium.isReflowable && document.readyState === "complete") {
-    onLayoutChanged();
+    settleLayoutInNextFrame();
   }
 }
 
 // For setting user setting.
 export function setProperty(key, value) {
-  if (value === null) {
-    removeProperty(key);
-  } else {
-    var root = document.documentElement;
-    // The `!important` annotation is added with `setProperty()` because if
-    // it's part of the `value`, it will be ignored by the Web View.
-    root.style.setProperty(key, value, "important");
-  }
+  setStyleProperty(key, value);
+  updateSettingClasses();
 }
 
 // For removing user setting.
 export function removeProperty(key) {
-  var root = document.documentElement;
+  setProperty(key, null);
+}
 
-  root.style.removeProperty(key);
+function setStyleProperty(key, value) {
+  const style = document.documentElement.style;
+  if (value === null) {
+    style.removeProperty(key);
+  } else {
+    // The `!important` annotation is added with `setProperty()` because if
+    // it's part of the `value`, it will be ignored by the Web View.
+    style.setProperty(key, value, "important");
+  }
+}
+
+/**
+ * The classes of the root which stand for the user settings in its style.
+ */
+var settingClasses = [];
+
+/**
+ * Updates the classes Readium CSS applies the user settings by, for example `readium-night-on`,
+ * `readium-lineHeight` and `readium-textAlign-left`.
+ *
+ * As published, Readium CSS looks for the settings in the text of the root's style instead, with
+ * selectors like `:root[style*="readium-night-on"] p`. Doing so for every rule and every element
+ * took most of the time spent on the styles of a chapter.
+ */
+export function updateSettingClasses() {
+  const root = document.documentElement;
+  if (!root?.style) {
+    return;
+  }
+
+  const classes = [];
+  for (const property of root.style) {
+    if (!property.startsWith("--USER__")) {
+      continue;
+    }
+    const name = property.replace("--USER__", "");
+    const value = root.style.getPropertyValue(property).trim();
+    classes.push(`readium-${name}`);
+    if (/^readium-\w+-on$/.test(value)) {
+      classes.push(value);
+    } else if (name === "colCount" || name === "textAlign") {
+      classes.push(`readium-${name}-${value}`);
+    } else if (name === "fontFamily") {
+      for (const font of ["AccessibleDfA", "IA Writer Duospace"]) {
+        if (value.includes(font)) {
+          classes.push(`readium-font-${font.replaceAll(" ", "")}`);
+        }
+      }
+    }
+  }
+
+  root.classList.remove(...settingClasses.filter((c) => !classes.includes(c)));
+  root.classList.add(...classes);
+  settingClasses = classes;
 }
 
 /// Toolkit

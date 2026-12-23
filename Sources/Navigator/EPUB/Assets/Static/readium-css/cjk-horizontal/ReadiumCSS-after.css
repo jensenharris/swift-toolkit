@@ -210,7 +210,7 @@ body {
 
    Repo: https://github.com/readium/readium-css */
 
-:root[style*="readium-scroll-on"] {
+:root:where([style]).readium-scroll-on {
 
   /* Reset columns, auto + auto = columns can’t be created */
   -webkit-columns: auto auto !important;
@@ -227,7 +227,7 @@ body {
 
 /* Make sure line-length is limited in all configs */
 
-:root[style*="readium-scroll-on"] body {
+:root:where([style]).readium-scroll-on body {
   --RS__maxLineLength: 40rem !important;
 }
 
@@ -242,7 +242,7 @@ body {
 
 /* [style*="--USER__appearance"] can be used to increase specificity but performance hit */
 
-:root[style*="readium-night-on"] {
+:root:where([style]).readium-night-on {
   --RS__backgroundColor: #000000;
   --RS__textColor: #FEFEFE;
 
@@ -256,53 +256,53 @@ body {
 
 /* we don’t need to redeclare bg-color and color for :root since we will inherit and update from day/default mode */
 
-:root[style*="readium-night-on"] *:not(a) {
+:root:where([style]).readium-night-on *:not(a) {
   color: inherit !important;
   background-color: transparent !important;
   border-color: currentColor !important;
 }
 
-:root[style*="readium-night-on"] svg text {
+:root:where([style]).readium-night-on svg text {
   fill: currentColor !important;
   stroke: none !important;
 }
 
-:root[style*="readium-night-on"] a:link,
-:root[style*="readium-night-on"] a:link * {
+:root:where([style]).readium-night-on a:link,
+:root:where([style]).readium-night-on a:link * {
   color: var(--RS__linkColor) !important;
 }
 
-:root[style*="readium-night-on"] a:visited,
-:root[style*="readium-night-on"] a:visited * {
+:root:where([style]).readium-night-on a:visited,
+:root:where([style]).readium-night-on a:visited * {
   color: var(--RS__visitedColor) !important;
 }
 
 /* For epub:type, in case the contents are served as text/html, namespaces won’t work hence why we’re using both syntax */
 
-:root[style*="readium-night-on"] img[class*="gaiji"],
-:root[style*="readium-night-on"] *[epub\:type~="titlepage"] img:only-child,
-:root[style*="readium-night-on"] *[epub|type~="titlepage"] img:only-child {
+:root:where([style]).readium-night-on img[class*="gaiji"],
+:root:where([style]).readium-night-on *[epub\:type~="titlepage"] img:only-child,
+:root:where([style]).readium-night-on *[epub|type~="titlepage"] img:only-child {
   -webkit-filter: invert(100%);
   filter: invert(100%);
 }
 
 /* Darken all images on user’s demand */
 
-:root[style*="readium-night-on"][style*="readium-darken-on"] img {
+:root:where([style]).readium-night-on.readium-darken-on img {
   -webkit-filter: brightness(80%);
   filter: brightness(80%);
 }
 
 /* Invert all images on user’s demand */
 
-:root[style*="readium-night-on"][style*="readium-invert-on"] img {
+:root:where([style]).readium-night-on.readium-invert-on img {
   -webkit-filter: invert(100%);
   filter: invert(100%);
 }
 
 /* Darken and invert on user’s demand */
 
-:root[style*="readium-night-on"][style*="readium-darken-on"][style*="readium-invert-on"] img {
+:root:where([style]).readium-night-on.readium-darken-on.readium-invert-on img {
   -webkit-filter: brightness(80%) invert(100%);
   filter: brightness(80%) invert(100%);
 }
@@ -316,7 +316,7 @@ body {
 
 /* CONFIG */
 
-:root[style*="readium-sepia-on"] {
+:root:where([style]).readium-sepia-on {
   --RS__backgroundColor: #faf4e8;
   --RS__textColor: #121212;
 
@@ -332,23 +332,23 @@ body {
 
 /* we don’t need to redeclare bg-color and color for :root since we will inherit and update from day/default mode */
 
-:root[style*="readium-sepia-on"] *:not(a) {
+:root:where([style]).readium-sepia-on *:not(a) {
   color: inherit !important;
   background-color: transparent !important;
 }
 
-:root[style*="readium-sepia-on"] a:link,
-:root[style*="readium-sepia-on"] a:link * {
+:root:where([style]).readium-sepia-on a:link,
+:root:where([style]).readium-sepia-on a:link * {
   color: var(--RS__linkColor);
 }
 
-:root[style*="readium-sepia-on"] a:visited,
-:root[style*="readium-sepia-on"] a:visited * {
+:root:where([style]).readium-sepia-on a:visited,
+:root:where([style]).readium-sepia-on a:visited * {
   color: var(--RS__visitedColor);
 }
 
-:root[style*="readium-sepia-on"] svg,
-:root[style*="readium-sepia-on"] img {
+:root:where([style]).readium-sepia-on svg,
+:root:where([style]).readium-sepia-on img {
   /* Make sure the proper bg-color is used for the blend mode */
   background-color: transparent !important;
   mix-blend-mode: multiply;
@@ -389,17 +389,17 @@ body {
 }
 
 @media screen and (-ms-high-contrast: white-on-black) {
-  :root[style*="readium-night-on"] img[class*="gaiji"],
-  :root[style*="readium-night-on"] *[epub\:type~="titlepage"] img:only-child,
-  :root[style*="readium-night-on"] *[epub|type~="titlepage"] img:only-child {
+  :root:where([style]).readium-night-on img[class*="gaiji"],
+  :root:where([style]).readium-night-on *[epub\:type~="titlepage"] img:only-child,
+  :root:where([style]).readium-night-on *[epub|type~="titlepage"] img:only-child {
     -webkit-filter: none !important;
     filter: none !important;
   }
-  :root[style*="readium-night-on"][style*="readium-invert-on"] img {
+  :root:where([style]).readium-night-on.readium-invert-on img {
     -webkit-filter: none !important;
     filter: none !important;
   }
-  :root[style*="readium-night-on"][style*="readium-darken-on"][style*="readium-invert-on"] img {
+  :root:where([style]).readium-night-on.readium-darken-on.readium-invert-on img {
     -webkit-filter: brightness(80%);
     filter: brightness(80%);
   }
@@ -408,17 +408,17 @@ body {
 /* Will be true on recent versions of iOS and MacOS if inverted setting enabled by the user */
 
 @media screen and (inverted-colors) {
-  :root[style*="readium-night-on"] img[class*="gaiji"],
-  :root[style*="readium-night-on"] *[epub\:type~="titlepage"] img:only-child,
-  :root[style*="readium-night-on"] *[epub|type~="titlepage"] img:only-child {
+  :root:where([style]).readium-night-on img[class*="gaiji"],
+  :root:where([style]).readium-night-on *[epub\:type~="titlepage"] img:only-child,
+  :root:where([style]).readium-night-on *[epub|type~="titlepage"] img:only-child {
     -webkit-filter: none !important;
     filter: none !important;
   }
-  :root[style*="readium-night-on"][style*="readium-invert-on"] img {
+  :root:where([style]).readium-night-on.readium-invert-on img {
     -webkit-filter: none !important;
     filter: none !important;
   }
-  :root[style*="readium-night-on"][style*="readium-darken-on"][style*="readium-invert-on"] img {
+  :root:where([style]).readium-night-on.readium-darken-on.readium-invert-on img {
     -webkit-filter: brightness(80%);
     filter: brightness(80%);
   }
@@ -443,25 +443,21 @@ body {
 
 /* Number of columns = 1 | 2 */
 
-:root[style*="--USER__colCount: 1"],
-:root[style*="--USER__colCount:1"],
-:root[style*="--USER__colCount: 2"],
-:root[style*="--USER__colCount:2"] {
+:root:where([style]).readium-colCount-1,
+:root:where([style]).readium-colCount-2 {
   -webkit-column-count: var(--USER__colCount);
   -moz-column-count: var(--USER__colCount);
   column-count: var(--USER__colCount);
 }
 
 /* If one column, make sure we limit line-length */
-:root[style*="--USER__colCount: 1"],
-:root[style*="--USER__colCount:1"] {
+:root:where([style]).readium-colCount-1 {
   --RS__maxLineLength: 40rem !important; /* This is the only way for the user setting to work in webkit… */
   --RS__colWidth: 100vw;
 }
 
 /* If smartphone landscape, and 2 columns, col width the same as iPad landscape + desktop */
-:root[style*="--USER__colCount: 2"],
-:root[style*="--USER__colCount:2"] {
+:root:where([style]).readium-colCount-2 {
   --RS__colWidth: auto; /* User explicitely tells he/she wants 2 columns, we reset floor value */
 }
 
@@ -475,7 +471,7 @@ body {
 
 /* Page Margins: the user margin is a factor of the page gutter e.g. 0.5, 0.75, 1, 1.25, 1.5, etc. */
 
-:root[style*="--USER__pageMargins"] body {
+:root:where([style]).readium-pageMargins body {
   padding: 0 calc(var(--RS__pageGutter) * var(--USER__pageMargins)) !important;
 }
 
@@ -487,19 +483,19 @@ body {
 
    Repo: https://github.com/readium/readium-css */
 
-:root[style*="--USER__backgroundColor"] {
+:root:where([style]).readium-backgroundColor {
   background-color: var(--USER__backgroundColor) !important;
 }
 
-:root[style*="--USER__backgroundColor"] * {
+:root:where([style]).readium-backgroundColor * {
   background-color: transparent !important;
 }
 
-:root[style*="--USER__textColor"] {
+:root:where([style]).readium-textColor {
   color: var(--USER__textColor) !important;
 }
 
-:root[style*="--USER__textColor"] *:not(h1):not(h2):not(h3):not(h4):not(h5):not(h6):not(pre) {
+:root:where([style]).readium-textColor *:not(h1):not(h2):not(h3):not(h4):not(h5):not(h6):not(pre) {
   color: inherit !important;
 }
 
@@ -511,31 +507,31 @@ body {
 
    Repo: https://github.com/readium/readium-css */
 
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] {
+:root:where([style]).readium-font-on.readium-fontFamily {
   font-family: var(--USER__fontFamily) !important;
 }
 
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] body,
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] p,
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] li,
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] div,
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] dt,
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] dd {
+:root:where([style]).readium-font-on.readium-fontFamily body,
+:root:where([style]).readium-font-on.readium-fontFamily p,
+:root:where([style]).readium-font-on.readium-fontFamily li,
+:root:where([style]).readium-font-on.readium-fontFamily div,
+:root:where([style]).readium-font-on.readium-fontFamily dt,
+:root:where([style]).readium-font-on.readium-fontFamily dd {
   font-family: inherit !important;
 }
 
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] i:not([lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] i:not([xml\:lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] em:not([lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] em:not([xml\:lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] cite:not([lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] cite:not([xml\:lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] b:not([lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] b:not([xml\:lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] strong:not([lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] strong:not([xml\:lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] span:not([lang]),
-:root[style*="readium-font-on"][style*="--USER__fontFamily"] span:not([xml\:lang]) {
+:root:where([style]).readium-font-on.readium-fontFamily i:not([lang]),
+:root:where([style]).readium-font-on.readium-fontFamily i:not([xml\:lang]),
+:root:where([style]).readium-font-on.readium-fontFamily em:not([lang]),
+:root:where([style]).readium-font-on.readium-fontFamily em:not([xml\:lang]),
+:root:where([style]).readium-font-on.readium-fontFamily cite:not([lang]),
+:root:where([style]).readium-font-on.readium-fontFamily cite:not([xml\:lang]),
+:root:where([style]).readium-font-on.readium-fontFamily b:not([lang]),
+:root:where([style]).readium-font-on.readium-fontFamily b:not([xml\:lang]),
+:root:where([style]).readium-font-on.readium-fontFamily strong:not([lang]),
+:root:where([style]).readium-font-on.readium-fontFamily strong:not([xml\:lang]),
+:root:where([style]).readium-font-on.readium-fontFamily span:not([lang]),
+:root:where([style]).readium-font-on.readium-fontFamily span:not([xml\:lang]) {
   font-family: inherit !important;
 }
 
@@ -547,7 +543,7 @@ body {
 
    Repo: https://github.com/readium/readium-css */
 
-:root[style*="--USER__fontSize"] {
+:root:where([style]).readium-fontSize {
   font-size: var(--USER__fontSize) !important;
 }
 
@@ -559,14 +555,14 @@ body {
 
    Repo: https://github.com/readium/readium-css */
 
-:root[style*="readium-advanced-on"][style*="--USER__lineHeight"] {
+:root:where([style]).readium-advanced-on.readium-lineHeight {
   line-height: var(--USER__lineHeight) !important;
 }
 
-:root[style*="readium-advanced-on"][style*="--USER__lineHeight"] body,
-:root[style*="readium-advanced-on"][style*="--USER__lineHeight"] p,
-:root[style*="readium-advanced-on"][style*="--USER__lineHeight"] li,
-:root[style*="readium-advanced-on"][style*="--USER__lineHeight"] div {
+:root:where([style]).readium-advanced-on.readium-lineHeight body,
+:root:where([style]).readium-advanced-on.readium-lineHeight p,
+:root:where([style]).readium-advanced-on.readium-lineHeight li,
+:root:where([style]).readium-advanced-on.readium-lineHeight div {
   line-height: inherit;
 }
 
@@ -578,7 +574,7 @@ body {
 
    Repo: https://github.com/readium/readium-css */
 
-:root[style*="readium-advanced-on"][style*="--USER__paraSpacing"] p {
+:root:where([style]).readium-advanced-on.readium-paraSpacing p {
   margin-top: var(--USER__paraSpacing) !important;
   margin-bottom: var(--USER__paraSpacing) !important;
 }
@@ -597,63 +593,63 @@ body {
 /* We create a default so that you don’t need to explicitly set one in the DOM.
    Once the “Publisher’s styles” checkbox is unchecked, the normalize is applied automatically */
 
-:root[style*="readium-advanced-on"] {
+:root:where([style]).readium-advanced-on {
   --USER__typeScale: 1.2; /* This is the default type scale you’ll find in most publications */
 }
 
-:root[style*="readium-advanced-on"] p,
-:root[style*="readium-advanced-on"] li,
-:root[style*="readium-advanced-on"] div,
-:root[style*="readium-advanced-on"] pre,
-:root[style*="readium-advanced-on"] dd {
+:root:where([style]).readium-advanced-on p,
+:root:where([style]).readium-advanced-on li,
+:root:where([style]).readium-advanced-on div,
+:root:where([style]).readium-advanced-on pre,
+:root:where([style]).readium-advanced-on dd {
   font-size: 1rem !important;
 }
 
-:root[style*="readium-advanced-on"] h1 {
+:root:where([style]).readium-advanced-on h1 {
   /* Fallback if browser doesn’t support vars */
   font-size: 1.75rem !important;
   font-size: calc(((1rem * var(--USER__typeScale)) * var(--USER__typeScale)) * var(--USER__typeScale)) !important;
 }
 
-:root[style*="readium-advanced-on"] h2 {
+:root:where([style]).readium-advanced-on h2 {
   /* Fallback if browser doesn’t support vars */
   font-size: 1.5rem !important;
   font-size: calc((1rem * var(--USER__typeScale)) * var(--USER__typeScale)) !important;
 }
 
-:root[style*="readium-advanced-on"] h3 {
+:root:where([style]).readium-advanced-on h3 {
   /* Fallback if browser doesn’t support vars */
   font-size: 1.25rem !important;
   font-size: calc(1rem * var(--USER__typeScale)) !important;
 }
 
-:root[style*="readium-advanced-on"] h4,
-:root[style*="readium-advanced-on"] h5,
-:root[style*="readium-advanced-on"] h6 {
+:root:where([style]).readium-advanced-on h4,
+:root:where([style]).readium-advanced-on h5,
+:root:where([style]).readium-advanced-on h6 {
   font-size: 1rem !important;
 }
 
-:root[style*="readium-advanced-on"] small {
+:root:where([style]).readium-advanced-on small {
   font-size: smaller !important;
 }
 
-:root[style*="readium-advanced-on"] sub,
-:root[style*="readium-advanced-on"] sup {
+:root:where([style]).readium-advanced-on sub,
+:root:where([style]).readium-advanced-on sup {
   font-size: 67.5% !important;
 }
 
 /* The following styles kick in if you define the typeScale variable in the DOM.
    No need to repeat declarations which don’t make use of the variable */
 
-:root[style*="readium-advanced-on"][style*="--USER__typeScale"] h1 {
+:root:where([style]).readium-advanced-on.readium-typeScale h1 {
   font-size: calc(((1rem * var(--USER__typeScale)) * var(--USER__typeScale)) * var(--USER__typeScale)) !important;
 }
 
-:root[style*="readium-advanced-on"][style*="--USER__typeScale"] h2 {
+:root:where([style]).readium-advanced-on.readium-typeScale h2 {
   font-size: calc((1rem * var(--USER__typeScale)) * var(--USER__typeScale)) !important;
 }
 
-:root[style*="readium-advanced-on"][style*="--USER__typeScale"] h3 {
+:root:where([style]).readium-advanced-on.readium-typeScale h3 {
   font-size: calc(1rem * var(--USER__typeScale)) !important;
 }
 
@@ -667,26 +663,26 @@ body {
 /* User Highlights */
 
 .readiumCSS-yellow-highlight,
-:root[style*="readium-sepia-on"] .readiumCSS-yellow-highlight,
-:root[style*="readium-night-on"] .readiumCSS-yellow-highlight {
+:root:where([style]).readium-sepia-on .readiumCSS-yellow-highlight,
+:root:where([style]).readium-night-on .readiumCSS-yellow-highlight {
   background-color: rgba(255, 255, 0, 0.5) !important;
 }
 
 .readiumCSS-green-highlight,
-:root[style*="readium-sepia-on"] .readiumCSS-green-highlight,
-:root[style*="readium-night-on"] .readiumCSS-green-highlight {
+:root:where([style]).readium-sepia-on .readiumCSS-green-highlight,
+:root:where([style]).readium-night-on .readiumCSS-green-highlight {
   background-color: rgba(0, 255, 0, 0.5) !important;
 }
 
 .readiumCSS-orange-highlight,
-:root[style*="readium-sepia-on"] .readiumCSS-orange-highlight,
-:root[style*="readium-night-on"] .readiumCSS-orange-highlight {
+:root:where([style]).readium-sepia-on .readiumCSS-orange-highlight,
+:root:where([style]).readium-night-on .readiumCSS-orange-highlight {
   background-color: rgba(255, 165, 0, 0.5) !important;
 }
 
 .readiumCSS-pink-highlight,
-:root[style*="readium-sepia-on"] .readiumCSS-pink-highlight,
-:root[style*="readium-night-on"] .readiumCSS-pink-highlight {
+:root:where([style]).readium-sepia-on .readiumCSS-pink-highlight,
+:root:where([style]).readium-night-on .readiumCSS-pink-highlight {
   background-color: rgba(255, 105, 180, 0.5) !important;
 }
 
