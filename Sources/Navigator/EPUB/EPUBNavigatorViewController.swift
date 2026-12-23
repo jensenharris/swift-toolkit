@@ -204,9 +204,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             case (.moving, .moved):
                 self = .idle
 
-            // Moving or jumping to another locator is not allowed during a pending move.
-            case (.moving, .jump),
-                 (.moving, .move):
+            // Quick turns add up, each starting from where the last one leads.
+            case let (.moving, .move(direction)):
+                self = .moving(direction: direction)
+
+            // Jumping to another locator is not allowed during a pending move.
+            case (.moving, .jump):
                 return false
 
             default:
@@ -512,18 +515,34 @@ open class EPUBNavigatorViewController: InputObservableViewController,
     /// Goes to the next or previous page in the given scroll direction.
     private func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
         guard
+    /// Number of page turns in progress.
+    private var pendingMoveCount = 0
+
             let paginationView = paginationView,
+    ///
+    /// Can be called again before the page is turned, to turn one more.
             on(.move(direction))
         else {
             return false
         }
 
-        if
-            let spreadView = paginationView.currentView as? EPUBSpreadView,
-            await spreadView.go(to: direction, options: options)
-        {
-            on(.moved)
-            return true
+        pendingMoveCount += 1
+        defer {
+            pendingMoveCount -= 1
+            if pendingMoveCount == 0, case .moving = state {
+                on(.moved)
+            }
+        }
+
+        while let spreadView = paginationView.currentView as? EPUBSpreadView {
+            if await spreadView.go(to: direction, options: options) {
+                return true
+            }
+            // Another turn may have left the resource while this one waited for
+            // it to load.
+            if spreadView === paginationView.currentView {
+                break
+            }
         }
 
         let isRTL = (viewModel.readingProgression == .rtl)
@@ -539,7 +558,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             }
         }()
 
-        on(.moved)
+        if !moved {
+            // The last page may still be on its way in, and where the
+            // publication ends is told from the location.
+            await (paginationView.currentView as? EPUBReflowableSpreadView)?.turnEnded()
+            await refreshCurrentLocation()
+        }
         return moved
     }
 
