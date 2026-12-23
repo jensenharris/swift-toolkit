@@ -10,6 +10,9 @@ import "./gestures";
 import "./keyboard";
 import { findFirstVisibleLocator } from "./dom";
 import {
+  currentProgressions,
+  drawn,
+  layOut,
   removeProperty,
   scrollLeft,
   scrollRight,
@@ -24,6 +27,9 @@ import { getDecorations, registerTemplates } from "./decorator";
 // Public API used by the navigator.
 global.readium = {
   // utils
+  layOut: layOut,
+  drawn: drawn,
+  currentProgressions: currentProgressions,
   scrollToId: scrollToId,
   scrollToPosition: scrollToPosition,
   scrollToLocator: scrollToLocator,

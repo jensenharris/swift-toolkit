@@ -288,6 +288,12 @@ enum EPUBScriptScope {
         let isLandscape = size.width > size.height
         let oldEnabled = spreadEnabled
 
+        // Only fixed pages are paired. Text flows into the columns there is room
+        // for, without having to be loaded again.
+        guard publication.metadata.epubLayout == .fixed else {
+            return
+        }
+
         switch spread {
         case .never:
             spreadEnabled = false

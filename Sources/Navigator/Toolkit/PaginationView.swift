@@ -122,6 +122,7 @@ final class PaginationView: UIView, Loggable {
         scrollView.bounces = false
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.isScrollEnabled = isScrollEnabled
+        scrollView.hideEdgeEffects()
         addSubview(scrollView)
 
         // Adds an empty view before the scroll view to have a consistent behavior on all iOS
@@ -238,6 +239,8 @@ final class PaginationView: UIView, Loggable {
             }
         }
 
+        // The current view is there as soon as its index is.
+        loadView(at: index)
         loadPages()
     }
 
@@ -255,6 +258,16 @@ final class PaginationView: UIView, Loggable {
             return
         }
 
+        guard let view = loadView(at: index) else {
+            return
+        }
+
+        await view.go(to: location, animated: false)
+        await loadNextPage()
+    }
+
+    @discardableResult
+    private func loadView(at index: Int) -> (UIView & PageView)? {
         if
             loadedViews[index] == nil,
             let view = delegate?.paginationView(self, pageViewAtIndex: index)
@@ -264,12 +277,7 @@ final class PaginationView: UIView, Loggable {
             setNeedsLayout()
         }
 
-        guard let view = loadedViews[index] else {
-            return
-        }
-
-        await view.go(to: location, animated: false)
-        await loadNextPage()
+        return loadedViews[index]
     }
 
     /// Queue views to be loaded until reaching the given number of pre-loaded positions.

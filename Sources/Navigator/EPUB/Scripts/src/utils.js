@@ -31,8 +31,11 @@ window.addEventListener(
         window.cancelAnimationFrame(pendingResize);
       }
 
+      // Before this layout is drawn, so that it never shows another page.
+      restorePosition();
+
       pendingResize = window.requestAnimationFrame(function () {
-        onViewportWidthChanged();
+        onLayoutChanged();
         onScroll();
       });
     });
@@ -41,10 +44,131 @@ window.addEventListener(
   false
 );
 
-function onViewportWidthChanged() {
-  viewportWidth = window.innerWidth;
+function onLayoutChanged() {
   appendVirtualColumnIfNeeded();
-  snapCurrentPosition();
+  restorePosition();
+}
+
+function wait(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Lays out the resource with its fonts, after which a location is where it will stay.
+ */
+export async function layOut() {
+  // Reading a size lays out the page, which is what makes it ask for its fonts.
+  document.scrollingElement.scrollWidth;
+  // A font that never arrives only leaves the text in another one.
+  await Promise.race([document.fonts.ready, wait(1000)]);
+  appendVirtualColumnIfNeeded();
+}
+
+/**
+ * Waits for the page to be drawn as it is now.
+ */
+export async function drawn() {
+  const twoFrames = new Promise((resolve) =>
+    window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))
+  );
+  // Frames stop while the page is out of view.
+  await Promise.race([twoFrames, wait(100)]);
+}
+
+/**
+ * What the current page starts with, to be found again when the resource is laid out
+ * differently: at another size, or after a change to the settings. It's the `range` of the
+ * content there, if any, and the `progression` in the resource.
+ */
+var position;
+
+/**
+ * Where `restorePosition()` last scrolled to, which isn't a new position.
+ */
+var restoredOffset;
+
+function rememberPosition({ range, progression } = {}) {
+  restoredOffset = undefined;
+  if (isScrollModeEnabled()) {
+    position = undefined;
+    return;
+  }
+  const isEdge = progression === 0 || progression === 1;
+  position = {
+    range: range || (isEdge ? undefined : rangeAtPageStart()),
+    progression: isEdge
+      ? progression
+      : Math.abs(window.scrollX) / document.scrollingElement.scrollWidth,
+  };
+}
+
+const rememberSettledPosition = debounce(100, function () {
+  if (window.scrollX !== restoredOffset) {
+    rememberPosition();
+  }
+});
+
+function restorePosition() {
+  if (isScrollModeEnabled()) {
+    return;
+  }
+  if (!position) {
+    snapCurrentPosition();
+    return;
+  }
+  const rect = position.range && firstRect(position.range);
+  const offset = rect
+    ? offsetOfRect(rect)
+    : position.progression *
+      document.scrollingElement.scrollWidth *
+      (isRTL() ? -1 : 1);
+  scrollTo({ left: snapOffset(offset) });
+  restoredOffset = window.scrollX;
+}
+
+/**
+ * Finds the first content on the current page.
+ */
+function rangeAtPageStart() {
+  const page = window.getComputedStyle(document.documentElement);
+  const body = window.getComputedStyle(document.body);
+  const x = isRTL()
+    ? window.innerWidth - parseFloat(body.paddingRight) - 1
+    : parseFloat(body.paddingLeft) + 1;
+  const bottom = window.innerHeight - parseFloat(page.paddingBottom);
+
+  for (let y = parseFloat(page.paddingTop) + 1; y < bottom; y += 8) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (!range) {
+      continue;
+    }
+    const { startContainer: node, startOffset: offset } = range;
+    if (node.nodeType === Node.TEXT_NODE) {
+      range.setEnd(node, Math.min(offset + 8, node.length));
+    } else if (node.childNodes[offset]) {
+      range.selectNode(node.childNodes[offset]);
+    }
+    const rect = firstRect(range);
+    if (rect && rect.right > 0 && rect.left < window.innerWidth) {
+      return range;
+    }
+  }
+  return undefined;
+}
+
+function firstRect(range) {
+  return Array.from(range.getClientRects()).find(
+    (rect) => rect.width > 0 && rect.height > 0
+  );
+}
+
+/**
+ * The offset of the content at the given rect, from the edge the resource is read from.
+ */
+function offsetOfRect(rect) {
+  return (
+    window.scrollX + (isRTL() ? rect.right - window.innerWidth : rect.left)
+  );
 }
 
 /**
@@ -77,7 +201,6 @@ function appendVirtualColumnIfNeeded() {
 
 var lastKnownProgressions;
 var ticking = false;
-var viewportWidth = 0;
 
 /**
  * First and last progressions in range [0 - 1].
@@ -89,36 +212,37 @@ function notifyProgressions(progressions) {
 
 window.addEventListener("scroll", onScroll);
 
+/**
+ * The first and last progressions in view, or nothing if the window is hidden.
+ */
+export function currentProgressions() {
+  const root = document.scrollingElement;
+  if (root.scrollWidth === 0 || root.scrollHeight === 0) {
+    return undefined;
+  }
+
+  if (isScrollModeEnabled() && !isVerticalWritingMode()) {
+    return {
+      first: window.scrollY / root.scrollHeight,
+      last: (window.scrollY + window.innerHeight) / root.scrollHeight,
+    };
+  }
+
+  const scrollX = isRTL() ? Math.abs(window.scrollX) : window.scrollX;
+  return {
+    first: scrollX / root.scrollWidth,
+    last: (scrollX + window.innerWidth) / root.scrollWidth,
+  };
+}
+
 function onScroll() {
   if (readium.isFixedLayout) {
     return;
   }
+  rememberSettledPosition();
 
-  let root = document.scrollingElement;
-  if (isScrollModeEnabled() && !isVerticalWritingMode()) {
-    const scrollY = window.scrollY;
-    const viewportHeight = window.innerHeight;
-    const totalContentHeight = root.scrollHeight;
-    lastKnownProgressions = {
-      first: scrollY / totalContentHeight,
-      last: (scrollY + viewportHeight) / totalContentHeight,
-    };
-  } else {
-    let scrollX = window.scrollX;
-    const viewportWidth = window.innerWidth;
-    const totalContentWidth = root.scrollWidth;
-
-    if (isRTL()) {
-      scrollX = Math.abs(scrollX);
-    }
-    lastKnownProgressions = {
-      first: scrollX / totalContentWidth,
-      last: (scrollX + viewportWidth) / totalContentWidth,
-    };
-  }
-
-  // Window is hidden
-  if (root.scrollWidth === 0 || root.scrollHeight === 0) {
+  lastKnownProgressions = currentProgressions();
+  if (!lastKnownProgressions) {
     return;
   }
 
@@ -173,32 +297,37 @@ export function scrollToId(id, animated) {
     return false;
   }
 
-  scrollToRect(element.getBoundingClientRect(), animated);
-  return true;
+  let range = document.createRange();
+  range.selectNodeContents(element);
+  if (!firstRect(range)) {
+    range.selectNode(element);
+  }
+  return scrollToRect(element.getBoundingClientRect(), range, animated);
 }
 
-// Position must be in the range [0 - 1], 0-100%.
-export function scrollToPosition(position, dir, animated) {
-  if (position < 0 || position > 1) {
+// Progression must be in the range [0 - 1], 0-100%.
+export function scrollToPosition(progression, dir, animated) {
+  if (progression < 0 || progression > 1) {
     console.error(
-      `Expected a valid progression in scrollToPosition, got ${position}`
+      `Expected a valid progression in scrollToPosition, got ${progression}`
     );
     return;
   }
 
   if (isScrollModeEnabled()) {
     if (!isVerticalWritingMode()) {
-      let offset = document.scrollingElement.scrollHeight * position;
+      let offset = document.scrollingElement.scrollHeight * progression;
       scrollTo({ top: offset, animated });
     } else {
-      let offset = document.scrollingElement.scrollWidth * position;
+      let offset = document.scrollingElement.scrollWidth * progression;
       scrollTo({ left: -offset, animated });
     }
   } else {
     var documentWidth = document.scrollingElement.scrollWidth;
     var factor = dir == "rtl" ? -1 : 1;
-    let offset = documentWidth * position * factor;
+    let offset = documentWidth * progression * factor;
     scrollTo({ left: snapOffset(offset), animated });
+    rememberPosition({ progression: Number(progression) });
   }
 }
 
@@ -215,14 +344,15 @@ export function scrollToLocator(locator, animated) {
 }
 
 function scrollToRange(range, animated) {
-  return scrollToRect(range.getBoundingClientRect(), animated);
+  return scrollToRect(range.getBoundingClientRect(), range, animated);
 }
 
-function scrollToRect(rect, animated) {
+function scrollToRect(rect, range, animated) {
   if (isScrollModeEnabled()) {
     scrollTo({ top: rect.top + window.scrollY, animated });
   } else {
-    scrollTo({ left: snapOffset(rect.left + window.scrollX), animated });
+    scrollTo({ left: snapOffset(offsetOfRect(rect)), animated });
+    rememberPosition({ range });
   }
 
   return true;
@@ -279,7 +409,7 @@ function scrollTo({ left, top, animated } = {}) {
 function snapOffset(offset) {
   const delta = isRTL() ? -1 : 1;
   const value = offset + delta;
-  return value - (value % viewportWidth);
+  return value - (value % window.innerWidth);
 }
 
 function snapCurrentPosition() {
@@ -348,6 +478,9 @@ export function rangeFromLocator(locator) {
 export function setCSSProperties(properties) {
   for (const name in properties) {
     setProperty(name, properties[name]);
+  }
+  if (readium.isReflowable && document.readyState === "complete") {
+    onLayoutChanged();
   }
 }
 

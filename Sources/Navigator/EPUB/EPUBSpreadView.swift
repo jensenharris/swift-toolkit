@@ -119,6 +119,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
         // Disable JS messages to break WKUserContentController reference.
         disableJSMessages()
+
+        onSpreadShownCallbacks.complete()
     }
 
     func setupWebView() {
@@ -131,6 +133,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
+        scrollView.hideEdgeEffects()
 
         // Prevents the pages from jumping down when the status bar is toggled
         scrollView.contentInsetAdjustmentBehavior = .never
@@ -404,6 +407,42 @@ class EPUBSpreadView: UIView, Loggable, PageView {
             await delegate?.spreadViewDidLoad(self)
             onSpreadLoadedCallbacks.complete()
             showSpread()
+            isSpreadShown = true
+            onSpreadShownCallbacks.complete()
+            delegate?.spreadViewPagesDidChange(self)
+        }
+    }
+
+    /// Whether the spread is in view, at the location it was asked for.
+    private(set) var isSpreadShown = false
+    private let onSpreadShownCallbacks = CompletionList()
+
+    /// Awaits for the spread to be in view, at the location it was asked for.
+    func spreadShown() async {
+        guard !isSpreadShown, superview != nil else {
+            return
+        }
+
+        // A resource that never loads must not hold up the navigator.
+        let timeout = Task { [onSpreadShownCallbacks] in
+            try? await Task.sleep(seconds: 8)
+            onSpreadShownCallbacks.complete()
+        }
+        await withCheckedContinuation { continuation in
+            onSpreadShownCallbacks.add {
+                continuation.resume()
+            }
+        }
+        timeout.cancel()
+    }
+
+    /// Runs the body of an asynchronous JavaScript function in the resource's
+    /// HTML page, and waits for it to finish.
+    func runAsyncScript(_ body: String) async {
+        do {
+            _ = try await webView.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: .page)
+        } catch {
+            log(.error, error)
         }
     }
 
@@ -712,7 +751,14 @@ private extension EPUBSpreadView {
         }
 
         activityIndicatorView?.removeFromSuperview()
-        activityIndicatorView = addCenteredActivityIndicator(color: color)
+        let indicator = addCenteredActivityIndicator(color: color)
+        activityIndicatorView = indicator
+
+        // Most resources load before anyone would wonder.
+        indicator.alpha = 0
+        UIView.animate(withDuration: 0.3, delay: 1) {
+            indicator.alpha = 1
+        }
     }
 
     private func setNeedsStopActivityIndicator() {

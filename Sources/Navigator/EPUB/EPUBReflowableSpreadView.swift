@@ -150,19 +150,19 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             await evaluateScript("readium.link = \(linkJSON);")
         }
 
-        // TODO: Better solution for delaying scrolling to pending location
-        // This delay is used to wait for the web view pagination to settle and give the CSS and webview time to layout
-        // correctly before attempting to scroll to the target progression, otherwise we might end up at the wrong spot.
-        // 0.2 seconds seems like a good value for it to work on an iPhone 5s.
-        try? await Task.sleep(seconds: 0.2)
+        await runAsyncScript("await readium.layOut();")
 
-        let location = pendingLocation
-        await go(to: location.location, animated: location.animated)
+        // The location may change on the way there.
+        var location: PendingLocation
+        repeat {
+            location = pendingLocation
+            await scroll(to: location.location, animated: location.animated)
+            await runAsyncScript("await readium.drawn();")
+        } while location != pendingLocation
 
-        // The rendering is sometimes very slow. So in case we don't show the first page of the resource, we add
-        // a generous delay before showing the spread again.
-        let delayed = !location.location.isStart
-        try? await Task.sleep(seconds: delayed ? 0.3 : 0)
+        await updateProgression()
+        isInPlace = true
+        didCompleteGoTo()
     }
 
     override func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
@@ -218,7 +218,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         return true
     }
 
-    private struct PendingLocation {
+    private struct PendingLocation: Equatable {
         var location: PageLocation
         var animated: Bool
     }
@@ -226,8 +226,11 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     /// Location to scroll to in the resource once the page is loaded.
     private var pendingLocation: PendingLocation = .init(location: .start, animated: false)
 
+    /// Whether the page is loaded and showing its first location.
+    private var isInPlace = false
+
     override func go(to location: PageLocation, animated: Bool) async {
-        guard isSpreadLoaded else {
+        guard isInPlace else {
             // Delays moving to the location until the document is loaded.
             pendingLocation = PendingLocation(location: location, animated: animated)
 
@@ -235,6 +238,13 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
 
+        await scroll(to: location, animated: animated)
+        if !animated {
+            await updateProgression()
+        }
+    }
+
+    private func scroll(to location: PageLocation, animated: Bool) async {
         switch location {
         case let .locator(locator):
             await go(to: locator, animated: animated)
@@ -243,8 +253,6 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         case .end:
             await scroll(toProgression: 1, animated: animated)
         }
-
-        didCompleteGoTo()
     }
 
     private func waitGoToCompletion() async {
@@ -374,33 +382,57 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     /// Called by the javascript code to notify that scrolling ended.
     private func progressionDidChange(_ body: Any) {
         guard
-            isSpreadLoaded,
-            let body = body as? [String: Any],
-            var firstProgression = body["first"] as? Double,
-            var lastProgression = body["last"] as? Double
+            isInPlace,
+            let newProgression = progression(from: body)
         else {
             return
         }
-        precondition(firstProgression <= lastProgression)
-        firstProgression = min(max(firstProgression, 0.0), 1.0)
-        lastProgression = min(max(lastProgression, 0.0), 1.0)
 
         if previousProgression == nil {
             previousProgression = progression
         }
-        progression = firstProgression ... lastProgression
+        progression = newProgression
 
         setNeedsNotifyPagesDidChange()
+    }
+
+    /// Asks the page for its progression, instead of waiting to hear about it.
+    private func updateProgression() async {
+        guard
+            case let .success(body) = await evaluateScript("readium.currentProgressions()"),
+            let newProgression = progression(from: body)
+        else {
+            return
+        }
+        previousProgression = nil
+        progression = newProgression
+    }
+
+    private func progression(from body: Any) -> ClosedRange<Double>? {
+        guard
+            let body = body as? [String: Any],
+            let first = body["first"] as? Double,
+            let last = body["last"] as? Double,
+            first <= last
+        else {
+            return nil
+        }
+        return min(max(first, 0.0), 1.0) ... min(max(last, 0.0), 1.0)
     }
 
     private func setNeedsNotifyPagesDidChange() {
         // Makes sure we always receive the "ending scroll" event.
         // ie. https://stackoverflow.com/a/1857162/1474476
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(notifyPagesDidChange), object: nil)
-        perform(#selector(notifyPagesDidChange), with: nil, afterDelay: 0.3)
+        perform(#selector(notifyPagesDidChange), with: nil, afterDelay: 0.15)
     }
 
     @objc private func notifyPagesDidChange() {
+        // A finger resting on the page has not turned it yet.
+        guard !scrollView.isTracking, !scrollView.isDecelerating else {
+            setNeedsNotifyPagesDidChange()
+            return
+        }
         guard previousProgression != progression else {
             return
         }

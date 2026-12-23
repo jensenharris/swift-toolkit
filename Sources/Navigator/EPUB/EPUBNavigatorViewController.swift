@@ -682,6 +682,11 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             return (nil, nil)
         }
 
+        // There is no telling what a page will show until it does.
+        guard spreadView.isSpreadShown else {
+            return (currentLocation, nil)
+        }
+
         let (locator, viewport) = await EPUBViewportAndLocationCalculator.compute(
             readingOrderIndices: spreadView.spread.readingOrderIndices,
             progression: { spreadView.progression(in: $0) },
@@ -709,10 +714,10 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         when: { [weak self] in self?.state == .idle },
         pollingInterval: 0.1
     ) { [weak self] in
-        guard let self = self else {
-            return
-        }
+        await self?.refreshCurrentLocation()
+    }
 
+    private func refreshCurrentLocation() async {
         (currentLocation, viewport) = await computeCurrentLocationAndViewport()
 
         if
@@ -738,8 +743,10 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         }
 
         let success = await paginationView.goToIndex(spreadIndex, location: .locator(locator), options: options)
+        await (paginationView.currentView as? EPUBSpreadView)?.spreadShown()
         on(.jumped)
         if success {
+            await refreshCurrentLocation()
             delegate?.navigator(self, didJumpTo: locator)
         }
         return success
