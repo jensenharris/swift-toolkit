@@ -5,7 +5,6 @@
 //
 
 import Foundation
-import ReadiumFuzi
 import ReadiumShared
 
 /// From IDPF a11y-guidelines content/nav/toc.html :
@@ -29,11 +28,7 @@ final class NCXParser {
         self.url = url
     }
 
-    private lazy var document: ReadiumFuzi.XMLDocument? = {
-        let document = try? XMLDocument(data: data)
-        document?.defineNamespace(.ncx)
-        return document
-    }()
+    private lazy var document: XMLTree? = XMLTree(data: data)
 
     /// Returns the [Link] representation of the navigation list of given type (eg. pageList).
     func links(for type: NavType) -> [Link] {
@@ -45,8 +40,9 @@ final class NCXParser {
             }
         }()
 
-        guard let document = document,
-              let nav = document.firstChild(xpath: "/ncx:ncx/ncx:\(type.rawValue)")
+        guard
+            let root = document?.root, root.matches("ncx", in: .ncx),
+            let nav = root.firstChild(type.rawValue, in: .ncx)
         else {
             return []
         }
@@ -55,16 +51,20 @@ final class NCXParser {
     }
 
     /// Parses recursively a list of nodes as a list of `Link`.
-    private func links(in element: ReadiumFuzi.XMLElement, nodeTagName: String) -> [Link] {
-        element.xpath("ncx:\(nodeTagName)")
+    private func links(in element: XMLTree.Element, nodeTagName: String) -> [Link] {
+        element.children(nodeTagName, in: .ncx)
             .compactMap { self.link(for: $0, nodeTagName: nodeTagName) }
     }
 
     /// Parses a node element as a `Link`.
-    private func link(for element: ReadiumFuzi.XMLElement, nodeTagName: String) -> Link? {
+    private func link(for element: XMLTree.Element, nodeTagName: String) -> Link? {
         NavigationDocumentParser.makeLink(
-            title: element.firstChild(xpath: "ncx:navLabel/ncx:text")?.stringValue,
-            href: element.firstChild(xpath: "ncx:content")?.attr("src").flatMap(RelativeURL.init(epubHREF:)),
+            title: element.children("navLabel", in: .ncx)
+                .first { $0.firstChild("text", in: .ncx) }?
+                .text,
+            href: element.firstChild("content", in: .ncx)?
+                .attribute("src")
+                .flatMap(RelativeURL.init(epubHREF:)),
             rel: nil,
             children: links(in: element, nodeTagName: nodeTagName),
             baseURL: url

@@ -232,7 +232,19 @@ final class OPFParser: Loggable {
     /// - Parameter manifestItems: The items parsed from the manifest.
     /// - Returns: The `Link` in `resources` and in `readingOrder`.
     private func splitResourcesAndReadingOrderLinks(_ manifestItems: [ManifestItem]) -> (resources: [Link], readingOrder: [Link]) {
-        var items = manifestItems
+        // Items are looked up by their ID and set to nil when they are used, to
+        // support publications with thousands of resources.
+        var items: [ManifestItem?] = manifestItems
+        let indicesByID = Dictionary(grouping: manifestItems.indices, by: { manifestItems[$0].id })
+
+        func removeItem(withID id: String, where condition: (ManifestItem) -> Bool = { _ in true }) -> ManifestItem? {
+            guard let index = indicesByID[id]?.first(where: { items[$0].map(condition) ?? false }) else {
+                return nil
+            }
+            defer { items[index] = nil }
+            return items[index]
+        }
+
         var readingOrder: [Link] = []
 
         let spineItems = document.xpath("/opf:package/opf:spine/opf:itemref")
@@ -240,23 +252,21 @@ final class OPFParser: Loggable {
             // Find the item that `idref` is referencing.
             guard
                 let idref = spineItem.attr("idref"),
-                let index = items.firstIndex(where: { $0.id == idref }),
                 // Only linear items are added to the readingOrder.
-                spineItem.attr("linear")?.lowercased() != "no"
+                spineItem.attr("linear")?.lowercased() != "no",
+                let item = removeItem(withID: idref)
             else {
                 continue
             }
 
-            let item = items.remove(at: index)
             var spineLink = item.link
 
             // Resolve fallback: prefer bitmaps as primary to treat image-based
             // EPUBs as Divina
             if
                 let fallbackId = item.fallbackId,
-                let fallbackIndex = items.firstIndex(where: { $0.id == fallbackId })
+                let fallbackItem = removeItem(withID: fallbackId)
             {
-                let fallbackItem = items.remove(at: fallbackIndex)
                 spineLink = resolveFallbackChain(
                     spineLink: spineLink,
                     fallbackLink: fallbackItem.link
@@ -265,16 +275,15 @@ final class OPFParser: Loggable {
 
             if
                 let mediaOverlayId = item.mediaOverlayId,
-                let mediaOverlayIndex = items.firstIndex(where: { $0.id == mediaOverlayId && $0.link.mediaType?.matches(.smil) == true })
+                let mediaOverlayItem = removeItem(withID: mediaOverlayId, where: { $0.link.mediaType?.matches(.smil) == true })
             {
-                let mediaOverlayItem = items.remove(at: mediaOverlayIndex)
                 spineLink.alternates.append(mediaOverlayItem.link)
             }
 
             readingOrder.append(spineLink)
         }
 
-        let resources = items.map(\.link)
+        let resources = items.compactMap { $0?.link }
         return (resources, readingOrder)
     }
 

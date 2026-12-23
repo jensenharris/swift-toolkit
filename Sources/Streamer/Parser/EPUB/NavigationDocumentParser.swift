@@ -5,7 +5,6 @@
 //
 
 import Foundation
-import ReadiumFuzi
 import ReadiumShared
 
 /// The navigation document if documented here at Navigation
@@ -31,41 +30,46 @@ final class NavigationDocumentParser {
         self.url = url
     }
 
-    private lazy var document: ReadiumFuzi.XMLDocument? = {
-        // Warning: Somehow if we use HTMLDocument instead of XMLDocument, then the `epub` prefix doesn't work.
-        let document = try? ReadiumFuzi.XMLDocument(data: data)
-        document?.defineNamespaces(.html, .epub)
-        return document
+    /// First <nav> element of each type in the document, indexed by `epub:type`.
+    private lazy var navs: [String: XMLTree.Element] = {
+        var navs: [String: XMLTree.Element] = [:]
+        XMLTree(data: data)?.root?.forEach { element in
+            if
+                element.matches("nav", in: .html),
+                let type = element.attribute("type", in: .epub),
+                navs[type] == nil
+            {
+                navs[type] = element
+            }
+        }
+        return navs
     }()
 
     /// Returns the [Link] representation of the navigation list of given type (eg. pageList).
     /// - Parameter type: epub:type of the <nav> element to parse.
     func links(for type: NavType) -> [Link] {
-        guard let document = document,
-              let nav = document.firstChild(xpath: "//html:nav[@epub:type='\(type.rawValue)']")
-        else {
-            return []
-        }
-
-        return links(in: nav)
+        navs[type.rawValue].map(links(in:)) ?? []
     }
 
     /// Parses recursively an <ol> as a list of `Link`.
-    private func links(in element: ReadiumFuzi.XMLElement) -> [Link] {
-        element.xpath("html:ol[1]/html:li")
+    private func links(in element: XMLTree.Element) -> [Link] {
+        guard let list = element.firstChild("ol", in: .html) else {
+            return []
+        }
+        return list.children("li", in: .html)
             .compactMap { self.link(for: $0) }
     }
 
     /// Parses a <li> element as a `Link`.
-    private func link(for li: ReadiumFuzi.XMLElement) -> Link? {
-        guard let label = li.firstChild(xpath: "html:a|html:span") else {
+    private func link(for li: XMLTree.Element) -> Link? {
+        guard let label = li.firstChild("a", "span", in: .html) else {
             return nil
         }
 
         return NavigationDocumentParser.makeLink(
-            title: label.stringValue,
-            href: label.attr("href").flatMap(RelativeURL.init(epubHREF:)),
-            rel: label.attr("type", namespace: .epub).flatMap(LinkRelation.init(epubType:)),
+            title: label.text,
+            href: label.attribute("href").flatMap(RelativeURL.init(epubHREF:)),
+            rel: label.attribute("type", in: .epub).flatMap(LinkRelation.init(epubType:)),
             children: links(in: li),
             baseURL: url
         )
@@ -81,9 +85,7 @@ final class NavigationDocumentParser {
     ) -> Link? {
         // Cleans up title label.
         // http://www.idpf.org/epub/301/spec/epub-contentdocs.html#confreq-nav-a-cnt
-        let title = (title ?? "")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (title ?? "").collapsingWhitespace()
 
         let href = href.flatMap { baseURL.resolve($0) }
 
@@ -104,5 +106,36 @@ final class NavigationDocumentParser {
             rel: rel,
             children: children
         )
+    }
+}
+
+private extension String {
+    /// Replaces consecutive white spaces with a single space and trims the
+    /// result.
+    func collapsingWhitespace() -> String {
+        guard mightNeedWhitespaceCollapsing else {
+            return self
+        }
+        return replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Cheap check avoiding a regular expression for most titles.
+    private var mightNeedWhitespaceCollapsing: Bool {
+        var previous: Unicode.Scalar = " "
+        for scalar in unicodeScalars {
+            switch scalar {
+            case " " where previous != " ":
+                break
+            // Ranges without any kind of white space or control character:
+            // letters of the most common scripts and general punctuation.
+            case "!" ... "~", "\u{A1}" ... "\u{167F}", "\u{2010}" ... "\u{2027}", "\u{2030}" ... "\u{205E}", "\u{3001}" ... "\u{D7FF}":
+                break
+            default:
+                return true
+            }
+            previous = scalar
+        }
+        return previous == " "
     }
 }
