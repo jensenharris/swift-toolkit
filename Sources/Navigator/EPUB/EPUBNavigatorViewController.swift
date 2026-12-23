@@ -17,10 +17,19 @@ import WebKit
     // MARK: - WebView Customization
 
     func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController)
+
+    // MARK: - Page Pictures
+
+    /// Called when pictures taken with ``EPUBNavigatorViewController/picture(of:)`` are out of
+    /// date, or when one that wasn't there may be: the page was turned, a resource next to the
+    /// current one is ready, or the pages were laid out or drawn differently.
+    func navigatorPagePicturesDidChange(_ navigator: EPUBNavigatorViewController)
 }
 
 public extension EPUBNavigatorDelegate {
     func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController) {}
+
+    func navigatorPagePicturesDidChange(_ navigator: EPUBNavigatorViewController) {}
 }
 
 public typealias EPUBContentInsets = (top: CGFloat, bottom: CGFloat)
@@ -639,6 +648,56 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         return moved
     }
 
+    var currentPageView: EPUBSpreadView? {
+        paginationView?.currentView as? EPUBSpreadView
+    }
+
+    /// Whether ``picture(of:)`` can draw pages like the one on the screen. Those of a fixed
+    /// layout can't be.
+    public var canPicturePages: Bool {
+        !viewModel.scroll && (currentPageView.map { $0 is EPUBReflowableSpreadView } ?? true)
+    }
+
+    /// Whether anyone took a picture of a page, and would want to know when to take another.
+    var hasPagePictures = false
+
+    private func pagePicturesDidChange() {
+        if hasPagePictures {
+            delegate?.navigatorPagePicturesDidChange(self)
+        }
+    }
+
+    /// Where a page is in the resource that has it, if that is laid out.
+    func place(of page: EPUBPagePicture.Page) -> (view: EPUBReflowableSpreadView, offset: CGFloat)? {
+        guard
+            let paginationView = paginationView,
+            let view = paginationView.currentView as? EPUBReflowableSpreadView,
+            view.isInPlace, !viewModel.scroll
+        else {
+            return nil
+        }
+        let isRTL = (viewModel.readingProgression == .rtl)
+        let direction: EPUBSpreadView.Direction
+        switch page {
+        case .current:
+            return (view, view.turnOffset ?? view.scrollView.contentOffset.x)
+        case .next:
+            direction = isRTL ? .left : .right
+        case .previous:
+            direction = isRTL ? .right : .left
+        }
+        if let offset = view.pageOffset(toward: direction) {
+            return (view, offset)
+        }
+        guard
+            let neighbor = paginationView.loadedViews[currentSpreadIndex + (page == .next ? 1 : -1)] as? EPUBReflowableSpreadView,
+            neighbor.isInPlace
+        else {
+            return nil
+        }
+        return (neighbor, direction == .right ? 0 : neighbor.maximumOffset)
+    }
+
     // MARK: - Pagination and spreads
 
     private var paginationView: PaginationView?
@@ -1018,6 +1077,13 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         applySettings()
 
         delegate?.navigator(self, presentationDidChange: presentation)
+
+        if hasPagePictures {
+            Task {
+                await pageDrawn()
+                pagePicturesDidChange()
+            }
+        }
     }
 
     public func editor(of preferences: EPUBPreferences) -> EPUBPreferencesEditor {
@@ -1345,6 +1411,7 @@ extension EPUBNavigatorViewController: EPUBSpreadViewDelegate {
         if paginationView?.currentView == spreadView {
             updateCurrentLocation()
         }
+        pagePicturesDidChange()
     }
 
     func spreadView(_ spreadView: EPUBSpreadView, present viewController: UIViewController) {
@@ -1406,6 +1473,7 @@ extension EPUBNavigatorViewController: PaginationViewDelegate {
         // otherwise, when open the publication, you may miss the first
         // invocation.
         updateCurrentLocation()
+        pagePicturesDidChange()
 
         // A jump to another resource will find a web view waiting for it.
         viewModel.prepareWebView()

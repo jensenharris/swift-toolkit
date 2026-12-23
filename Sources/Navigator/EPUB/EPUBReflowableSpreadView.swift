@@ -185,6 +185,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         } while location != pendingLocation
 
         await updateProgression()
+        firstProgression = progression
         isInPlace = true
         if !viewModel.scroll {
             watchScroll()
@@ -199,7 +200,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
 
     /// Offset of the page being turned to, until it is reached. The next turn
     /// starts from there, so that quick turns add up.
-    private var turnOffset: CGFloat?
+    private(set) var turnOffset: CGFloat?
 
     private var turnContinuations: [CheckedContinuation<Void, Never>] = []
 
@@ -273,19 +274,19 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         runScript("readium.willTurnTo?.(\(documentOffset(at: offset)));")
     }
 
-    private var maximumOffset: CGFloat {
+    var maximumOffset: CGFloat {
         max(scrollView.contentSize.width - scrollView.bounds.width, 0)
     }
 
     /// Converts an offset of the scroll view to one of the document, which are
     /// negative when its pages go from right to left.
-    private func documentOffset(at offset: CGFloat) -> CGFloat {
+    func documentOffset(at offset: CGFloat) -> CGFloat {
         isRightToLeft ? offset - maximumOffset : offset
     }
 
     /// Offset of the next page in the given direction, or nil if the resource
     /// ends there.
-    private func pageOffset(toward direction: EPUBSpreadView.Direction) -> CGFloat? {
+    func pageOffset(toward direction: EPUBSpreadView.Direction) -> CGFloat? {
         let width = scrollView.bounds.width
         guard width > 0 else {
             return nil
@@ -401,7 +402,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     private var pendingLocation: PendingLocation = .init(location: .start, animated: false)
 
     /// Whether the page is loaded and showing its first location.
-    private var isInPlace = false
+    private(set) var isInPlace = false
 
     override func go(to location: PageLocation, animated: Bool) async {
         guard isInPlace else {
@@ -420,6 +421,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
 
+        firstProgression = nil
         endTurn()
         await scroll(to: location, animated: animated)
         if !animated {
@@ -549,7 +551,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
 
     /// The progression range in the page at the given offset, or nil when the
     /// page isn't laid out for its size yet.
-    private func progression(at offset: CGFloat) -> ClosedRange<Double>? {
+    func progression(at offset: CGFloat) -> ClosedRange<Double>? {
         let width = scrollView.bounds.width
         let total = scrollView.contentSize.width
         guard
@@ -560,6 +562,29 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         }
         let first = max(isRightToLeft ? maximumOffset - offset : offset, 0)
         return min(first / total, 1) ... min((first + width) / total, 1)
+    }
+
+    /// What the web page says it shows once it's loaded, until the scroll view agrees. It hears
+    /// of the size of the page, and of its place in it, a few frames later.
+    private var firstProgression: ClosedRange<Double>?
+
+    /// Whether the scroll view has caught up with a page that was just loaded.
+    func scrollViewHasCaughtUp() -> Bool {
+        guard let shown = progression(at: scrollView.contentOffset.x) else {
+            return false
+        }
+        guard let first = firstProgression else {
+            return true
+        }
+        let halfAPage = (first.upperBound - first.lowerBound) / 2
+        guard
+            abs(shown.lowerBound - first.lowerBound) <= halfAPage,
+            abs(shown.upperBound - first.upperBound) <= halfAPage
+        else {
+            return false
+        }
+        firstProgression = nil
+        return true
     }
 
     private func progressionDidSettle(at offset: CGFloat) {
