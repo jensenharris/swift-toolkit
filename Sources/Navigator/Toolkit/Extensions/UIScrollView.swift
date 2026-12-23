@@ -15,4 +15,23 @@ extension UIScrollView {
             }
         }
     }
+
+    /// Whether the content is scrolling, or held by a finger.
+    var isMoving: Bool {
+        if isTracking || isDragging || isDecelerating {
+            return true
+        }
+        if #available(iOS 17.4, *) {
+            return isScrollAnimating
+        }
+        return false
+    }
+
+    func stopMoving() {
+        if #available(iOS 17.4, *) {
+            stopScrollingAndZooming()
+        } else {
+            setContentOffset(contentOffset, animated: false)
+        }
+    }
 }

@@ -11,7 +11,7 @@ import UIKit
 import WebKit
 
 /// A view rendering a spread of resources with a reflowable layout.
-final class EPUBReflowableSpreadView: EPUBSpreadView {
+final class EPUBReflowableSpreadView: EPUBSpreadView, DrawnPageView {
     private var topConstraint: NSLayoutConstraint!
     private var bottomConstraint: NSLayoutConstraint!
 
@@ -42,7 +42,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         }
         goToContinuations.removeAll()
 
-        scrollDidEnd()
+        endTurn()
+        scrollWatch.cancel()
     }
 
     override func setupWebView() {
@@ -66,6 +67,23 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
+    }
+
+    private var laidOutWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+
+        if laidOutWidth != bounds.width {
+            laidOutWidth = bounds.width
+
+            // The turn in progress leads to where its page was at the old size.
+            // The web page knows about it, and will show it at the new one.
+            if turnOffset != nil {
+                scrollView.stopMoving()
+                endTurn()
+            }
+        }
     }
 
     override func safeAreaInsetsDidChange() {
@@ -146,9 +164,12 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
 
     override func spreadDidLoad() async {
         let link = spread.first.link
-        if let linkJSON = try? link.jsonString() {
-            await evaluateScript("readium.link = \(linkJSON);")
-        }
+        let linkJSON = (try? link.jsonString()) ?? "undefined"
+        let isRTL = await evaluateScript("""
+        readium.link = \(linkJSON);
+        (({ direction, writingMode }) => direction == "rtl" || writingMode == "vertical-rl")(getComputedStyle(document.documentElement));
+        """)
+        isRightToLeft = (try? isRTL.get()) as? Bool ?? false
 
         await runAsyncScript("await readium.layOut();")
 
@@ -165,58 +186,205 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         didCompleteGoTo()
     }
 
+    /// Waits for the page to be drawn as it is now.
+    func drawn() async {
+        if isInPlace {
+            // About to show, if it doesn't already.
+            await spreadShown()
+        }
+        guard isSpreadShown else {
+            return
+        }
+        await runAsyncScript("await readium.drawn();")
+    }
+
+    // MARK: - Turning pages
+
+    /// Whether the pages of the resource go from right to left.
+    private var isRightToLeft = false
+
+    /// Offset of the page being turned to, until it is reached. The next turn
+    /// starts from there, so that quick turns add up.
+    private var turnOffset: CGFloat?
+
+    private var turnContinuations: [CheckedContinuation<Void, Never>] = []
+
     override func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
         guard !viewModel.scroll else {
             return await super.go(to: direction, options: options)
         }
 
-        let factor: CGFloat = {
-            switch direction {
-            case .left:
-                return -1
-            case .right:
-                return 1
-            }
-        }()
+        // There is no telling how many pages the resource has until it is laid
+        // out.
+        await spreadShown()
 
-        guard scrollView.bounds.width > 0 else { return false }
-        let offsetX = scrollView.bounds.width * factor
-        let targetX = round((scrollView.contentOffset.x + offsetX) / offsetX) * offsetX
-        guard 0 ..< scrollView.contentSize.width ~= targetX else {
+        guard isInPlace, let offset = pageOffset(toward: direction) else {
             return false
         }
 
-        // We use JavaScript instead of `UIScrollView.setContentOffset()` to
-        // prevent glitches when turning pages without animation.
-        // See https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
-        //
-        // `scrollBy` is used instead of `scrollTo` because RTL content uses
-        // negative `window.scrollX` values in WKWebView, whereas UIKit's
-        // `contentOffset.x` is always non-negative. A relative displacement
-        // (`offsetX`) is coordinate-system agnostic and works for both LTR and
-        // RTL.
-        let behavior = options.animated ? "smooth" : "instant"
-        await evaluateScript("window.scrollBy({ left: \(offsetX), behavior: '\(behavior)' });")
+        turnOffset = offset
 
-        if options.animated {
-            // Waits for the scroll animation to finish.
-            await withCheckedContinuation { continuation in
-                let request = ScrollAnimationRequest(continuation)
-                pendingScrollAnimation?.resume()
-                pendingScrollAnimation = request
-
-                // Safety net in case `scrollDidEnd` never fires. The identity
-                // check on `request` ensures a stale timeout from a previous
-                // request does not resume a newer one.
-                Task { @MainActor in
-                    try? await Task.sleep(seconds: 0.8)
-                    scrollDidEnd(for: request)
-                }
+        guard options.animated, !UIAccessibility.isReduceMotionEnabled else {
+            // We use JavaScript instead of `UIScrollView.setContentOffset()` to
+            // prevent glitches when turning pages without animation.
+            // See https://github.com/readium/swift-toolkit/issues/737#issuecomment-4090386881
+            let x = documentOffset(at: offset)
+            await evaluateScript("readium.willTurnTo?.(\(x)); window.scrollTo({ left: \(x), behavior: 'instant' });")
+            if turnOffset == offset {
+                progressionDidSettle(at: offset)
+                watchScroll()
             }
+            return true
+        }
+
+        if abs(offset - scrollView.contentOffset.x) > 1 {
+            // A smooth scroll in JavaScript ends up as this same animation, but
+            // only after a round trip through the page and a frame drawn there.
+            scrollView.setContentOffset(CGPoint(x: offset, y: scrollView.contentOffset.y), animated: true)
+            willTurn(to: offset)
+            watchScroll()
+            await turnEnded()
+        } else {
+            // Back to a page the previous turn has not left yet.
+            scrollView.stopMoving()
+            scrollDidSettle()
         }
 
         return true
     }
+
+    /// Waits for the page being turned to, if any, to be reached.
+    func turnEnded() async {
+        guard turnOffset != nil else {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            turnContinuations.append(continuation)
+        }
+    }
+
+    private func endTurn() {
+        turnOffset = nil
+
+        let continuations = turnContinuations
+        turnContinuations.removeAll()
+        for continuation in continuations {
+            continuation.resume()
+        }
+    }
+
+    /// Tells the page where it is being turned to, for it to find the same
+    /// place again if its size changes at any time from now.
+    private func willTurn(to offset: CGFloat) {
+        runScript("readium.willTurnTo?.(\(documentOffset(at: offset)));")
+    }
+
+    private var maximumOffset: CGFloat {
+        max(scrollView.contentSize.width - scrollView.bounds.width, 0)
+    }
+
+    /// Converts an offset of the scroll view to one of the document, which are
+    /// negative when its pages go from right to left.
+    private func documentOffset(at offset: CGFloat) -> CGFloat {
+        isRightToLeft ? offset - maximumOffset : offset
+    }
+
+    /// Offset of the next page in the given direction, or nil if the resource
+    /// ends there.
+    private func pageOffset(toward direction: EPUBSpreadView.Direction) -> CGFloat? {
+        let width = scrollView.bounds.width
+        guard width > 0 else {
+            return nil
+        }
+        let current = turnOffset ?? scrollView.contentOffset.x
+        let page = (current / width).rounded() + (direction == .right ? 1 : -1)
+        let offset = min(max(page * width, 0), maximumOffset)
+        return abs(offset - current) > 1 ? offset : nil
+    }
+
+    // MARK: - Scrolling
+
+    private var scrollWatch: Task<Void, Never>?
+
+    /// Notices the end of a scroll UIKit doesn't report, such as one made by a
+    /// script, or interrupted by a finger or a change of size.
+    private func watchScroll() {
+        guard scrollWatch == nil else {
+            return
+        }
+        scrollWatch = Task { @MainActor [weak self] in
+            var lastOffset: CGPoint?
+            while let self, scrollView.isMoving || scrollView.contentOffset != lastOffset {
+                lastOffset = scrollView.contentOffset
+                try? await Task.sleep(seconds: 0.15)
+                guard !Task.isCancelled else {
+                    return
+                }
+            }
+            self?.scrollDidSettle()
+        }
+    }
+
+    /// Called when UIKit reports the end of a scroll.
+    private func scrollDidEnd() {
+        guard !viewModel.scroll, isInPlace else {
+            return
+        }
+        let offset = scrollView.contentOffset.x
+        let width = max(scrollView.bounds.width, 1)
+        // A turn replacing another one also ends it, and a finger can stop a
+        // swipe between two pages.
+        let page = turnOffset ?? min((offset / width).rounded() * width, maximumOffset)
+        guard abs(offset - page) <= 1 else {
+            return
+        }
+        if turnOffset == nil {
+            willTurn(to: offset)
+        }
+        scrollDidSettle()
+    }
+
+    private func scrollDidSettle() {
+        scrollWatch.cancel()
+        progressionDidSettle(at: scrollView.contentOffset.x)
+        endTurn()
+    }
+
+    override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        super.scrollViewDidScroll(scrollView)
+
+        if viewModel.scroll {
+            setNeedsNotifyPagesDidChange()
+        } else if isInPlace {
+            watchScroll()
+            // A turn without animation is over as soon as it shows.
+            if turnOffset != nil, !scrollView.isMoving {
+                scrollDidEnd()
+            }
+        }
+    }
+
+    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        super.scrollViewWillBeginDragging(scrollView)
+        endTurn()
+    }
+
+    @objc func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            scrollDidEnd()
+        }
+    }
+
+    @objc func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        scrollDidEnd()
+    }
+
+    override func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        super.scrollViewDidEndScrollingAnimation(scrollView)
+        scrollDidEnd()
+    }
+
+    // MARK: - Moving to a location
 
     private struct PendingLocation: Equatable {
         var location: PageLocation
@@ -238,9 +406,30 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
 
+        // Chapters next to the current one are sent to their edge each time it
+        // changes, and are already there most of the time.
+        if !viewModel.scroll, turnOffset == nil, isAtEdge(location), let edge = progression(at: scrollView.contentOffset.x) {
+            previousProgression = nil
+            progression = edge
+            return
+        }
+
+        endTurn()
         await scroll(to: location, animated: animated)
         if !animated {
             await updateProgression()
+        }
+    }
+
+    private func isAtEdge(_ location: PageLocation) -> Bool {
+        let offset = isRightToLeft ? maximumOffset - scrollView.contentOffset.x : scrollView.contentOffset.x
+        switch location {
+        case .start:
+            return abs(offset) <= 1
+        case .end:
+            return abs(maximumOffset - offset) <= 1
+        case .locator:
+            return false
         }
     }
 
@@ -269,33 +458,6 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     }
 
     private var goToContinuations: [CheckedContinuation<Void, Never>] = []
-
-    private var pendingScrollAnimation: ScrollAnimationRequest?
-
-    /// Represents an in-flight animated page turn, waiting for the scroll
-    /// animation to settle before completing.
-    private class ScrollAnimationRequest {
-        private var continuation: CheckedContinuation<Void, Never>?
-
-        init(_ continuation: CheckedContinuation<Void, Never>) {
-            self.continuation = continuation
-        }
-
-        /// Resumes the continuation. Safe to call multiple times; only the
-        /// first call has any effect.
-        func resume() {
-            continuation?.resume()
-            continuation = nil
-        }
-    }
-
-    private func scrollDidEnd(for request: ScrollAnimationRequest? = nil) {
-        guard request == nil || pendingScrollAnimation === request else {
-            return
-        }
-        pendingScrollAnimation?.resume()
-        pendingScrollAnimation = nil
-    }
 
     @discardableResult
     private func go(to locator: Locator, animated: Bool) async -> Bool {
@@ -379,12 +541,61 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     /// To check if a progression change was cancelled or not.
     private var previousProgression: ClosedRange<Double>?
 
-    /// Called by the javascript code to notify that scrolling ended.
-    private func progressionDidChange(_ body: Any) {
+    /// The progression range in the page at the given offset, or nil when the
+    /// page isn't laid out for its size yet.
+    private func progression(at offset: CGFloat) -> ClosedRange<Double>? {
+        let width = scrollView.bounds.width
+        let total = scrollView.contentSize.width
         guard
-            isInPlace,
-            let newProgression = progression(from: body)
+            width > 0, total > 0,
+            abs(total - (total / width).rounded() * width) < 1
         else {
+            return nil
+        }
+        let first = max(isRightToLeft ? maximumOffset - offset : offset, 0)
+        return min(first / total, 1) ... min((first + width) / total, 1)
+    }
+
+    private func progressionDidSettle(at offset: CGFloat) {
+        guard !viewModel.scroll, isInPlace else {
+            return
+        }
+        guard let newProgression = progression(at: offset) else {
+            Task {
+                await drawn()
+                await updateProgression()
+                delegate?.spreadViewPagesDidChange(self)
+            }
+            return
+        }
+
+        // The page rounds its progression differently.
+        let tolerance = 1 / scrollView.contentSize.width
+        if
+            let progression,
+            abs(progression.lowerBound - newProgression.lowerBound) < tolerance,
+            abs(progression.upperBound - newProgression.upperBound) < tolerance
+        {
+            return
+        }
+
+        previousProgression = nil
+        progression = newProgression
+        delegate?.spreadViewPagesDidChange(self)
+    }
+
+    /// Called by the javascript code when the resource scrolled in scroll mode,
+    /// or was laid out differently.
+    private func progressionDidChange(_ body: Any) {
+        guard isInPlace else {
+            return
+        }
+        guard viewModel.scroll || !scrollView.isMoving else {
+            // It will be worked out from the scroll view once it stops.
+            watchScroll()
+            return
+        }
+        guard let newProgression = progression(from: body) else {
             return
         }
 
@@ -438,7 +649,6 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         }
         previousProgression = nil
 
-        scrollDidEnd()
         delegate?.spreadViewPagesDidChange(self)
     }
 
@@ -460,12 +670,5 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         // since there's no zooming capabilities. This doesn't prevent JavaScript to handle
         // double-tap manually.
         webView.removeDoubleTapGestureRecognizer()
-    }
-
-    // MARK: - UIScrollViewDelegate
-
-    override func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        super.scrollViewDidScroll(scrollView)
-        setNeedsNotifyPagesDidChange()
     }
 }
