@@ -77,12 +77,20 @@ import UIKit
 
     /// Only keeps what is needed to open another publication.
     func trim() {
-        webViews = Array(webViews.suffix(1))
+        keep(1)
     }
 
     private func add(_ webView: WebView) {
         webViews.append(webView)
-        webViews = Array(webViews.suffix(capacity))
+        keep(capacity)
+    }
+
+    /// Lets go of the web views over `count`. The ones just taken back go first, as they are the
+    /// furthest from being ready.
+    private func keep(_ count: Int) {
+        while webViews.count > count {
+            webViews.remove(at: webViews.lastIndex { !$0.isReady } ?? 0)
+        }
     }
 
     private func discardUnusable() {
