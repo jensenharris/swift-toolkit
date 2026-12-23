@@ -38,8 +38,8 @@ protocol EPUBSpreadViewDelegate: AnyObject {
     /// Called when the user triggered an input key event.
     func spreadView(_ spreadView: EPUBSpreadView, didReceive event: KeyEvent)
 
-    /// Called when WKWebview terminates
-    func spreadViewDidTerminate()
+    /// Called when the process of the web view terminated, leaving it empty.
+    func spreadViewDidTerminate(_ spreadView: EPUBSpreadView)
 }
 
 class EPUBSpreadView: UIView, Loggable, PageView {
@@ -48,7 +48,18 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     let spread: EPUBSpread
     private(set) var focusedResource: ReadingOrder.Index?
 
+    /// The web view showing the spread. It goes on to show another one after
+    /// `clear()` was called, so be careful not to use it past this point.
     let webView: WebView
+
+    /// Whether the web view is ours to set up and load. It may be busy leaving
+    /// its previous page for a moment.
+    private var isWebViewReady = false
+
+    /// Whether the spread view was removed and gave back its web view.
+    private(set) var isCleared = false
+
+    private let scripts: [WKUserScript]
 
     private var lastClick: ClickEvent?
 
@@ -71,17 +82,8 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         self.spread = spread
         self.animatedLoad = animatedLoad
 
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(viewModel.server, forURLScheme: viewModel.server.scheme)
-        config.mediaTypesRequiringUserActionForPlayback = .all
-
-        // Disable the Apple Intelligence Writing tools in the web views.
-        // See https://github.com/readium/swift-toolkit/issues/509#issuecomment-2577780749
-        if #available(iOS 18.0, *) {
-            config.writingToolsBehavior = .none
-        }
-
-        webView = WebView(editingActions: viewModel.editingActions, configuration: config)
+        self.scripts = scripts
+        webView = viewModel.makeWebView()
 
         super.init(frame: .zero)
 
@@ -93,26 +95,54 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         addSubview(webView)
         setupWebView()
 
-        for script in scripts {
-            webView.configuration.userContentController.addUserScript(script)
-        }
         registerJSMessages()
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverStatusDidChange), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
 
         updateActivityIndicator()
-        loadSpread()
+    }
+
+    /// Loads the spread in the web view.
+    ///
+    /// - Parameter setupUserScripts: Adds more user scripts to the web view.
+    func load(setupUserScripts: @escaping (WKUserContentController) -> Void) {
+        webView.claim { [weak self] in
+            guard let self, !isCleared else {
+                return
+            }
+            isWebViewReady = true
+
+            webView.navigationDelegate = self
+            webView.uiDelegate = self
+
+            let userContentController = webView.configuration.userContentController
+            for script in scripts {
+                userContentController.addUserScript(script)
+            }
+            setupUserScripts(userContentController)
+
+            enableJSMessages()
+            loadSpread()
+        }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        clear()
+
+        if !isCleared {
+            DispatchQueue.main.async { [webView] in
+                WebViewPool.shared.recycle(webView)
+            }
+        }
     }
 
     /// Called when the spread view is removed from the view hierarchy, to
     /// clear pending operations and retain cycles.
     func clear() {
-        webView.stopLoading()
+        guard !isCleared else {
+            return
+        }
+        isCleared = true
 
         spreadLoadTask?.cancel()
         spreadLoadTask = nil
@@ -120,7 +150,15 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         // Disable JS messages to break WKUserContentController reference.
         disableJSMessages()
 
+        onSpreadLoadedCallbacks.complete()
         onSpreadShownCallbacks.complete()
+
+        for resume in pendingAsyncScripts.values {
+            resume()
+        }
+        pendingAsyncScripts.removeAll()
+
+        WebViewPool.shared.recycle(webView)
     }
 
     func setupWebView() {
@@ -138,8 +176,6 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         // Prevents the pages from jumping down when the status bar is toggled
         scrollView.contentInsetAdjustmentBehavior = .never
 
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
         scrollView.delegate = self
     }
 
@@ -148,9 +184,12 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// The scroll view of the web view, or a stand-in once the web view is gone.
     var scrollView: UIScrollView {
-        webView.scrollView
+        isCleared ? clearedScrollView : webView.scrollView
     }
+
+    private lazy var clearedScrollView = UIScrollView()
 
     override func willMove(toSuperview newSuperview: UIView?) {
         super.willMove(toSuperview: newSuperview)
@@ -173,10 +212,19 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         fatalError("loadSpread() must be implemented in subclasses")
     }
 
+    enum ScriptError: Error {
+        /// The spread was removed before the script could be evaluated.
+        case cleared
+    }
+
     /// Evaluates the given JavaScript into the resource's HTML page.
     @discardableResult
     func evaluateScript(_ script: String, inHREF href: AnyURL? = nil) async -> Result<Any, Error> {
         await spreadLoaded()
+
+        guard !isCleared else {
+            return .failure(ScriptError.cleared)
+        }
 
         log(.trace, "Evaluate script: \(script)")
         return await withCheckedContinuation { continuation in
@@ -404,7 +452,9 @@ class EPUBSpreadView: UIView, Loggable, PageView {
             isSpreadLoaded = true
             applySettings()
             await spreadDidLoad()
+            guard !Task.isCancelled else { return }
             await delegate?.spreadViewDidLoad(self)
+            guard !Task.isCancelled else { return }
             onSpreadLoadedCallbacks.complete()
             showSpread()
             isSpreadShown = true
@@ -418,27 +468,56 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     private let onSpreadShownCallbacks = CompletionList()
 
     /// Awaits for the spread to be in view, at the location it was asked for.
-    func spreadShown() async {
-        guard !isSpreadShown, superview != nil else {
+    ///
+    /// A resource that never loads must not hold up the navigator, so this
+    /// doesn't wait longer than `timeout`.
+    func spreadShown(timeout: TimeInterval = 8) async {
+        guard !isSpreadShown, !isCleared, superview != nil else {
             return
         }
 
-        // A resource that never loads must not hold up the navigator.
-        let timeout = Task { [onSpreadShownCallbacks] in
-            try? await Task.sleep(seconds: 8)
-            onSpreadShownCallbacks.complete()
-        }
         await withCheckedContinuation { continuation in
-            onSpreadShownCallbacks.add {
-                continuation.resume()
+            var continuation: CheckedContinuation<Void, Never>? = continuation
+            let resume: @MainActor @Sendable () -> Void = {
+                continuation?.resume()
+                continuation = nil
             }
+            onSpreadShownCallbacks.add(resume)
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: resume)
         }
-        timeout.cancel()
+    }
+
+    func drawn(timeout: TimeInterval) async {
+        guard isSpreadShown else {
+            // It is drawn before it shows.
+            await spreadShown(timeout: timeout)
+            return
+        }
+
+        // WebKit doesn't draw what is out of view, and only learns about the
+        // move when it is committed.
+        CATransaction.flush()
+
+        await nextFrames()
+    }
+
+    /// Waits for the web view to draw what changed so far.
+    func nextFrames() async {
+        // Frames stop while the page is out of view.
+        await runAsyncScript("""
+            await Promise.race([
+                new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+                new Promise((resolve) => setTimeout(resolve, 100)),
+            ]);
+        """)
     }
 
     /// Evaluates the given JavaScript into the resource's HTML page, now if it
     /// is loaded.
     func runScript(_ script: String) {
+        guard !isCleared else {
+            return
+        }
         guard isSpreadLoaded else {
             Task { await evaluateScript(script) }
             return
@@ -450,13 +529,31 @@ class EPUBSpreadView: UIView, Loggable, PageView {
         }
     }
 
+    /// Resumes the callers of the asynchronous scripts still running.
+    private var pendingAsyncScripts: [UUID: () -> Void] = [:]
+
     /// Runs the body of an asynchronous JavaScript function in the resource's
     /// HTML page, and waits for it to finish.
     func runAsyncScript(_ body: String) async {
-        do {
-            _ = try await webView.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: .page)
-        } catch {
-            log(.error, error)
+        guard !isCleared else {
+            return
+        }
+
+        let id = UUID()
+        await withCheckedContinuation { continuation in
+            // The function might never return if its page goes away, hence the
+            // need to keep track of it.
+            pendingAsyncScripts[id] = { continuation.resume() }
+
+            webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { [weak self] result in
+                guard let self, let resume = pendingAsyncScripts.removeValue(forKey: id) else {
+                    return
+                }
+                if case let .failure(error) = result {
+                    log(.error, error)
+                }
+                resume()
+            }
         }
     }
 
@@ -467,7 +564,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
     /// Awaits for the spread to be fully loaded.
     func spreadLoaded() async {
-        if isSpreadLoaded {
+        if isSpreadLoaded || isCleared {
             return
         }
 
@@ -607,7 +704,7 @@ class EPUBSpreadView: UIView, Loggable, PageView {
 
     /// Add the message handlers for incoming javascript events.
     private func enableJSMessages() {
-        guard !JSMessagesEnabled else {
+        guard isWebViewReady, superview != nil, !JSMessagesEnabled else {
             return
         }
         JSMessagesEnabled = true
@@ -715,13 +812,18 @@ extension EPUBSpreadView: WKNavigationDelegate {
 
                 policy = .cancel
             }
+
+        } else if navigationAction.navigationType == .backForward, navigationAction.targetFrame?.isMainFrame ?? true {
+            // The history of the web view is not the one of the spread.
+            policy = .cancel
         }
 
         decisionHandler(policy)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        delegate?.spreadViewDidTerminate()
+        self.webView.isReusable = false
+        delegate?.spreadViewDidTerminate(self)
     }
 }
 

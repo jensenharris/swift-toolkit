@@ -163,11 +163,18 @@ final class PaginationView: UIView, Loggable {
 
         if newSuperview == nil {
             // Remove all spread views to break retain cycles
-            for (_, view) in loadedViews {
-                view.removeFromSuperview()
-            }
-            loadedViews.removeAll()
+            removeAllViews()
         }
+    }
+
+    func removeAllViews() {
+        loadPagesTask.cancel()
+        loadingIndexQueue.removeAll()
+
+        for (_, view) in loadedViews {
+            view.removeFromSuperview()
+        }
+        loadedViews.removeAll()
     }
 
     override func didMoveToWindow() {
@@ -201,11 +208,7 @@ final class PaginationView: UIView, Loggable {
         self.pageCount = pageCount
         self.readingProgression = readingProgression
 
-        for (_, view) in loadedViews {
-            view.removeFromSuperview()
-        }
-        loadedViews.removeAll()
-        loadingIndexQueue.removeAll()
+        removeAllViews()
 
         setCurrentIndex(index, location: location)
     }

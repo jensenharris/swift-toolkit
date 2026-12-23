@@ -45,8 +45,12 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
         webView.isOpaque = false
         webView.backgroundColor = UIColor.clear
         scrollView.backgroundColor = UIColor.clear
+    }
 
-        // Loads the wrapper page into the web view.
+    private var wrapperNavigation: WKNavigation?
+
+    /// Loads the wrapper page into the web view.
+    private func loadWrapper() {
         let spreadFile = "fxl-spread-\(viewModel.spreadEnabled ? "two" : "one")"
         if
             let wrapperPageURL = Bundle.module.url(forResource: spreadFile, withExtension: "html", subdirectory: "Assets"),
@@ -58,7 +62,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
             )
 
             // The publication's base URL is used to make sure we can access the resources through the iframe with JavaScript.
-            webView.loadHTMLString(wrapperPage, baseURL: viewModel.publicationBaseURL.url)
+            wrapperNavigation = webView.loadHTMLString(wrapperPage, baseURL: viewModel.publicationBaseURL.url)
         }
     }
 
@@ -74,7 +78,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
 
     /// Layouts the resource to fit its content in the bounds.
     private func layoutSpread() {
-        guard isWrapperLoaded else {
+        guard isWrapperLoaded, !isCleared else {
             return
         }
 
@@ -101,6 +105,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
 
     override func loadSpread() {
         guard isWrapperLoaded else {
+            loadWrapper()
             return
         }
         // We call this directly on the web view on purpose, because this needs
@@ -113,6 +118,16 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
     }
 
     override func spreadDidLoad() async {
+        await nextFrames()
+        completeGoTo()
+    }
+
+    override func clear() {
+        super.clear()
+        completeGoTo()
+    }
+
+    private func completeGoTo() {
         for continuation in goToContinuations {
             continuation.resume()
         }
@@ -145,7 +160,8 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
     override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         super.webView(webView, didFinish: navigation)
 
-        if !isWrapperLoaded {
+        // The web view may still be done with its previous page.
+        if !isWrapperLoaded, navigation === wrapperNavigation {
             isWrapperLoaded = true
             layoutSpread()
             loadSpread()
@@ -160,7 +176,7 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
         // Fixed layout resources are always fully visible so we don't use the
         // location.
 
-        if isSpreadLoaded {
+        if isSpreadLoaded || isCleared {
             return
         } else {
             await withCheckedContinuation { continuation in

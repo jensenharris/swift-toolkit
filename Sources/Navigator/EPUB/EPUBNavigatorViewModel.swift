@@ -29,63 +29,23 @@ enum EPUBScriptScope {
     private(set) var publicationBaseURL: AbsoluteURL!
 
     /// The base URL for Readium assets (CSS, scripts, etc.) and fonts.
-    let assetsBaseURL: any AbsoluteURL
+    let assetsBaseURL: any AbsoluteURL = WebViewServer.assetsBaseURL
 
     /// The server used to serve publication resources and static assets to
     /// the web view.
-    let server: WebViewServer
+    private let server: WebViewServer = .shared
 
-    /// Format sniffer used to infer the media type of resources served with
-    /// the `server`.
-    let formatSniffer: FormatSniffer
+    /// Route of the publication resources on the `server`.
+    private let publicationRoute = UUID().uuidString
 
     weak var delegate: EPUBNavigatorViewModelDelegate?
 
     let readingOrder: ReadingOrder
 
-    convenience init(
+    init(
         publication: Publication,
         readingOrder: ReadingOrder,
         config: EPUBNavigatorViewController.Configuration
-    ) {
-        let assetsDirectory = Bundle.module.resourceURL!.fileURL!
-            .appendingPath("Assets/Static", isDirectory: true)
-
-        let formatSniffer = DefaultFormatSniffer()
-        let server = WebViewServer(scheme: "readium", formatSniffer: formatSniffer)
-
-        // Serve static assets directory.
-        let assetsBaseURL = server.serve(directory: assetsDirectory, at: "assets")
-
-        self.init(
-            publication: publication,
-            readingOrder: readingOrder,
-            config: config,
-            server: server,
-            assetsBaseURL: assetsBaseURL,
-            formatSniffer: formatSniffer
-        )
-
-        if let url = publication.baseURL {
-            // The publication already has an HTTP base URL (e.g. served
-            // remotely). Use it directly; the server only needs to serve
-            // assets.
-            publicationBaseURL = url
-        } else {
-            // Serve publication resources.
-            publicationBaseURL = server.serve(at: UUID().uuidString) { [weak self] in
-                await self?.serve(href: $0)
-            }
-        }
-    }
-
-    private init(
-        publication: Publication,
-        readingOrder: ReadingOrder,
-        config: EPUBNavigatorViewController.Configuration,
-        server: WebViewServer,
-        assetsBaseURL: any AbsoluteURL,
-        formatSniffer: FormatSniffer
     ) {
         var config = config
 
@@ -122,9 +82,6 @@ enum EPUBScriptScope {
             actions: config.editingActions,
             publication: publication
         )
-        self.server = server
-        self.assetsBaseURL = assetsBaseURL
-        self.formatSniffer = formatSniffer
 
         preferences = config.preferences
         settings = EPUBSettings(publication: publication, config: config)
@@ -144,14 +101,54 @@ enum EPUBScriptScope {
             name: UIAccessibility.voiceOverStatusDidChangeNotification,
             object: nil
         )
+
+        if let url = publication.baseURL {
+            // The publication already has an HTTP base URL (e.g. served
+            // remotely). Use it directly; the server only needs to serve
+            // assets.
+            publicationBaseURL = url
+        } else {
+            // Serve publication resources.
+            publicationBaseURL = server.serve(at: publicationRoute) { [weak self] in
+                await self?.serve(href: $0)
+            }
+        }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+
+        Task { @MainActor [server, publicationRoute] in
+            server.remove(at: publicationRoute)
+        }
     }
 
     func url(to link: Link) -> AnyURL {
         link.url(relativeTo: publicationBaseURL)
+    }
+
+    // MARK: - Web views
+
+    private var layout: Layout {
+        publication.metadata.layout == .fixed ? .fixed : .reflowable
+    }
+
+    /// Makes sure that a web view is waiting for the next resource.
+    func prepareWebView() {
+        WebViewPool.shared.prepare(for: layout)
+    }
+
+    /// Returns a web view to show a resource in.
+    func makeWebView() -> WebView {
+        let webView: WebView
+        if publicationBaseURL.scheme == assetsBaseURL.scheme {
+            webView = WebViewPool.shared.dequeue(for: layout)
+        } else {
+            webView = WebView()
+            webView.isReusable = false
+        }
+        webView.editingActions = editingActions
+        return webView
     }
 
     private var needsInvalidatePagination = false
@@ -192,7 +189,7 @@ enum EPUBScriptScope {
             return mediaType
         }
 
-        return href.pathExtension.flatMap { formatSniffer.sniffHints(.init(fileExtension: $0))?.mediaType }
+        return href.pathExtension.flatMap { server.formatSniffer.sniffHints(.init(fileExtension: $0))?.mediaType }
             ?? .binary
     }
 
@@ -311,7 +308,6 @@ enum EPUBScriptScope {
     // MARK: - Readium CSS
 
     private var css: ReadiumCSS
-    private var servedFonts: [FileURL: AbsoluteURL] = [:]
 
     func injectReadiumCSS<HREF: URLConvertible>(in resource: Resource, at href: HREF) -> Resource {
         guard
@@ -332,15 +328,7 @@ enum EPUBScriptScope {
                 for ff in config.fontFamilyDeclarations {
                     content = try ff.inject(
                         in: content,
-                        servingFile: { [server] file in
-                            if let url = self.servedFonts[file] {
-                                return url
-                            }
-                            let name = file.lastPathSegment ?? UUID().uuidString
-                            let url = server.serve(file: file, at: "assets/fonts/\(name)")
-                            self.servedFonts[file] = url
-                            return url
-                        }
+                        servingFile: { [server] in server.serve(font: $0) }
                     )
                 }
                 return content
@@ -360,7 +348,7 @@ enum EPUBScriptScope {
         // (e.g. after a screen rotation) reflects the updated CSS instead of
         // the stale cached version. Non-HTML resources (images, audio, etc.)
         // are not affected by CSS changes and can remain cached.
-        server.clearResourceCache { _, mediaType in mediaType.isHTML }
+        server.clearResourceCache(at: publicationRoute) { _, mediaType in mediaType.isHTML }
 
         if commitNow {
             commitCSSChange(from: previous, to: css)

@@ -266,6 +266,16 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         viewModel.config
     }
 
+    /// Gets ready to open a publication faster.
+    ///
+    /// Most of the time needed to show a first page is spent starting a web
+    /// process, which this does ahead of time. Call it when a publication is
+    /// likely to be opened soon, for example when showing the user's library. It
+    /// returns right away, and does nothing when everything is ready already.
+    public static func warmUp() {
+        WebViewPool.shared.prepare()
+    }
+
     /// Creates a new instance of `EPUBNavigatorViewController`.
     ///
     /// - Parameters:
@@ -340,6 +350,9 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         viewModel.delegate = self
         viewModel.editingActions.delegate = self
 
+        // Starts the web process while the view is being set up.
+        viewModel.prepareWebView()
+
         setupLegacyInputCallbacks(
             onTap: { [weak self] point in
                 guard let self else { return }
@@ -377,6 +390,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+
+        // The next publication will use the same web views.
+        Task { @MainActor [paginationView] in
+            paginationView?.removeAllViews()
+            WebViewPool.shared.trim()
+        }
     }
 
     override open func viewDidLoad() {
@@ -1247,7 +1266,7 @@ extension EPUBNavigatorViewController: EPUBSpreadViewDelegate {
         present(viewController, animated: true)
     }
 
-    func spreadViewDidTerminate() {
+    func spreadViewDidTerminate(_ spreadView: EPUBSpreadView) {
         reloadSpreads()
     }
 }
@@ -1277,10 +1296,10 @@ extension EPUBNavigatorViewController: PaginationViewDelegate {
             animatedLoad: false
         )
         spreadView.delegate = self
-
-        let userContentController = spreadView.webView.configuration.userContentController
-        delegate?.navigator(self, setupUserScripts: userContentController)
-
+        spreadView.load { [weak self] userContentController in
+            guard let self else { return }
+            delegate?.navigator(self, setupUserScripts: userContentController)
+        }
         return spreadView
     }
 
@@ -1289,6 +1308,9 @@ extension EPUBNavigatorViewController: PaginationViewDelegate {
         // otherwise, when open the publication, you may miss the first
         // invocation.
         updateCurrentLocation()
+
+        // A jump to another resource will find a web view waiting for it.
+        viewModel.prepareWebView()
     }
 
     func paginationView(_ paginationView: PaginationView, positionCountAtIndex index: Int) -> Int {

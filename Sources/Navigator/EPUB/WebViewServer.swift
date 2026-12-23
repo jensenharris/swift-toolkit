@@ -13,6 +13,19 @@ import WebKit
 /// arbitrary resources at named routes using a custom URL scheme (e.g.
 /// `readium://`).
 @MainActor final class WebViewServer: NSObject, WKURLSchemeHandler, Loggable {
+    /// The server used by every web view.
+    ///
+    /// A web view is tied for life to the scheme handler it was created with, so
+    /// web views can only go from one publication to another if they share it.
+    static let shared = WebViewServer(scheme: "readium", formatSniffer: DefaultFormatSniffer())
+
+    /// The base URL for Readium assets (CSS, scripts, etc.) and fonts.
+    static let assetsBaseURL: any AbsoluteURL = shared.serve(
+        directory: Bundle.module.resourceURL!.fileURL!
+            .appendingPath("Assets/Static", isDirectory: true),
+        at: "assets"
+    )
+
     /// The custom scheme used to serve the content.
     let scheme: String
 
@@ -30,7 +43,7 @@ import WebKit
     private enum RouteHandler {
         case file(FileURL)
         case directory(FileURL)
-        case resources(@MainActor (RelativeURL) async -> (Resource, MediaType)?)
+        case resources(@MainActor (RelativeURL) async -> (Resource, MediaType)?, cache: BoundedResourceCache)
     }
 
     /// Registered routes, sorted by reverse alphabetical order to ensure
@@ -47,6 +60,22 @@ import WebKit
         let baseURL = AnyURL(string: "\(scheme)://\(route)")!.absoluteURL!
         insertRoute((path: route, baseURL: baseURL, handler: .file(file)))
         return baseURL
+    }
+
+    private var servedFonts: [FileURL: AbsoluteURL] = [:]
+
+    /// Serves a local font file.
+    ///
+    /// A font keeps its URL for as long as the app runs, and shares it with no
+    /// other: web views remember by URL the fonts they loaded.
+    func serve(font file: FileURL) -> AbsoluteURL {
+        if let url = servedFonts[file] {
+            return url
+        }
+        let name = file.lastPathSegment ?? "font"
+        let url = serve(file: file, at: "assets/fonts/\(servedFonts.count)/\(name)")
+        servedFonts[file] = url
+        return url
     }
 
     /// Serves a local directory at the given route.
@@ -74,7 +103,7 @@ import WebKit
     func serve(at route: String, handler: @escaping @MainActor (RelativeURL) async -> (Resource, MediaType)?) -> AbsoluteURL {
         let route = normalizedRoute(route, isDirectory: true)
         let baseURL = AnyURL(string: "\(scheme)://\(route)")!.absoluteURL!
-        insertRoute((path: route, baseURL: baseURL, handler: .resources(handler)))
+        insertRoute((path: route, baseURL: baseURL, handler: .resources(handler, cache: BoundedResourceCache())))
         return baseURL
     }
 
@@ -101,24 +130,20 @@ import WebKit
         routes.sort { $0.path > $1.path }
     }
 
-    // MARK: - Active tasks & caching
+    // MARK: - Active tasks
 
     /// Tracks active tasks for cancellation support.
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
-    /// Bounded cache of buffered resources keyed by publication-relative URL.
-    ///
-    /// Reusing the same ``Resource`` across requests lets compressed ZIP
-    /// resources benefit from forward-seek optimization instead of
-    /// decompressing from offset 0 on every request.
-    ///
-    /// Oldest entries are evicted when the cache exceeds its capacity.
-    private var resourceCache = BoundedResourceCache()
-
-    /// Removes cached resources matching the given predicate, forcing them to
-    /// be re-served on the next request.
-    func clearResourceCache(where predicate: (RelativeURL, MediaType) -> Bool) {
-        resourceCache.remove(where: predicate)
+    /// Removes the resources cached for the given `route` which match the
+    /// predicate, forcing them to be re-served on the next request.
+    func clearResourceCache(at route: String, where predicate: (RelativeURL, MediaType) -> Bool) {
+        let path = normalizedRoute(route, isDirectory: true)
+        for route in routes where route.path == path {
+            if case let .resources(_, cache: cache) = route.handler {
+                cache.remove(where: predicate)
+            }
+        }
     }
 
     // MARK: - WKURLSchemeHandler
@@ -165,7 +190,7 @@ import WebKit
                 await serveFile(urlSchemeTask, at: file, requestURL: requestURL, allowCrossOrigin: true)
                 return
 
-            case let .resources(handler):
+            case let .resources(handler, cache: cache):
                 guard let relativeURL = route.baseURL.relativize(requestURL) else {
                     continue
                 }
@@ -173,6 +198,7 @@ import WebKit
                     urlSchemeTask,
                     relativeURL: relativeURL,
                     handler: handler,
+                    cache: cache,
                     requestURL: requestURL
                 )
                 return
@@ -187,6 +213,7 @@ import WebKit
         _ urlSchemeTask: WKURLSchemeTask,
         relativeURL: RelativeURL,
         handler: @MainActor (RelativeURL) async -> (Resource, MediaType)?,
+        cache: BoundedResourceCache,
         requestURL: URL
     ) async {
         // Reuse a cached buffered resource to benefit from forward-seek
@@ -194,7 +221,7 @@ import WebKit
         // one.
         let resource: Resource
         let mediaType: MediaType
-        if let (cachedResource, cachedMediaType) = resourceCache[relativeURL] {
+        if let (cachedResource, cachedMediaType) = cache[relativeURL] {
             resource = cachedResource
             mediaType = cachedMediaType
         } else {
@@ -204,7 +231,7 @@ import WebKit
             }
             resource = newResource.buffered(size: 256 * 1024)
             mediaType = newMediaType
-            resourceCache.set(relativeURL, resource: resource, mediaType: mediaType)
+            cache.set(relativeURL, resource: resource, mediaType: mediaType)
         }
 
         await serveResource(
@@ -355,12 +382,17 @@ private extension URLRequest {
     }
 }
 
-/// A simple bounded FIFO cache for ``Resource`` instances.
+/// A simple bounded FIFO cache for ``Resource`` instances, keyed by
+/// publication-relative URL.
+///
+/// Reusing the same ``Resource`` across requests lets compressed ZIP resources
+/// benefit from forward-seek optimization instead of decompressing from offset 0
+/// on every request.
 ///
 /// Evicts the oldest entries when the number of cached resources exceeds
 /// ``capacity``, preventing unbounded memory growth as the user navigates
 /// through chapters.
-private struct BoundedResourceCache {
+private final class BoundedResourceCache {
     private let capacity = 8
     private var entries: [RelativeURL: (Resource, MediaType)] = [:]
     private var order: [RelativeURL] = []
@@ -369,7 +401,7 @@ private struct BoundedResourceCache {
         entries[key]
     }
 
-    mutating func set(_ key: RelativeURL, resource: Resource, mediaType: MediaType) {
+    func set(_ key: RelativeURL, resource: Resource, mediaType: MediaType) {
         if entries[key] == nil {
             order.append(key)
         }
@@ -381,7 +413,7 @@ private struct BoundedResourceCache {
         }
     }
 
-    mutating func remove(where predicate: (RelativeURL, MediaType) -> Bool) {
+    func remove(where predicate: (RelativeURL, MediaType) -> Bool) {
         let toRemove = order.filter { url in
             entries[url].map { predicate(url, $0.1) } ?? false
         }
