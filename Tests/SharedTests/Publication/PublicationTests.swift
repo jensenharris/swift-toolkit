@@ -325,4 +325,22 @@ class PublicationTests: XCTestCase {
             Locator(href: "foo/chap1.html", mediaType: .html)
         )
     }
+
+    func testLinkWithHREFPrefersReadingOrder() throws {
+        let publication = makePublication(
+            links: [Link(href: "a", title: "3")],
+            readingOrder: [Link(href: "a", title: "1")],
+            resources: [Link(href: "a", title: "2")]
+        )
+        XCTAssertEqual(try publication.linkWithHREF(XCTUnwrap(AnyURL(string: "a")))?.title, "1")
+    }
+
+    func testLinkWithHREFAfterChangingTheManifest() throws {
+        let publication = makePublication(resources: [Link(href: "a", title: "1")])
+        let href = try XCTUnwrap(AnyURL(string: "a"))
+        XCTAssertEqual(publication.linkWithHREF(href)?.title, "1")
+
+        publication.manifest.resources = [Link(href: "a", title: "2")]
+        XCTAssertEqual(publication.linkWithHREF(href)?.title, "2")
+    }
 }

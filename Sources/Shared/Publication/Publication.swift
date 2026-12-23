@@ -10,7 +10,14 @@ import ReadiumInternal
 
 /// Shared model for a Readium Publication.
 public class Publication: Closeable, Loggable {
-    public var manifest: Manifest
+    public var manifest: Manifest {
+        didSet { linksByHREF.reset() }
+    }
+
+    /// Index of the manifest links, because a lot of them can be requested at
+    /// the same time to display a resource.
+    private let linksByHREF = LinkIndex()
+
     private let container: Container
     private let services: [PublicationService]
 
@@ -92,7 +99,7 @@ public class Publication: Closeable, Loggable {
 
     /// Finds the first Link having the given `href` in the publication's links.
     public func linkWithHREF<T: URLConvertible>(_ href: T) -> Link? {
-        manifest.linkWithHREF(href)
+        linksByHREF.link(withHREF: href.anyURL, in: manifest)
     }
 
     /// Finds the first link with the given relation in the publication's links.
@@ -233,5 +240,51 @@ public class Publication: Closeable, Loggable {
                 servicesBuilder: servicesBuilder
             )
         }
+    }
+}
+
+/// Finds the links of a ``Manifest`` from their HREF, with the same results as
+/// `Manifest.linkWithHREF()`.
+private final class LinkIndex: @unchecked Sendable {
+    private let lock = NSLock()
+    private var links: [String: Link]?
+
+    func reset() {
+        lock.withLock { links = nil }
+    }
+
+    func link(withHREF href: AnyURL, in manifest: Manifest) -> Link? {
+        let links = lock.withLock {
+            if let links {
+                return links
+            }
+            let links = makeIndex(of: manifest)
+            self.links = links
+            return links
+        }
+
+        let href = href.normalized
+        return links[href.string]
+            ?? links[href.removingQuery().removingFragment().string]
+    }
+
+    private func makeIndex(of manifest: Manifest) -> [String: Link] {
+        var index: [String: Link] = [:]
+
+        func add(_ links: [Link]) {
+            for link in links {
+                let href = link.url().string
+                if index[href] == nil {
+                    index[href] = link
+                }
+                add(link.alternates)
+                add(link.children)
+            }
+        }
+
+        add(manifest.readingOrder)
+        add(manifest.resources)
+        add(manifest.links)
+        return index
     }
 }
