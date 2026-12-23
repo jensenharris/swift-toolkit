@@ -50,8 +50,13 @@ public extension Streamable {
     /// indexes are clamped to the available length automatically.
     func read(range: Range<UInt64>?) async -> ReadResult<Data> {
         var data = Data()
-        let result = await stream(range: range) {
-            data += $0
+        let result = await stream(range: range) { chunk in
+            if data.isEmpty, chunk.startIndex == 0 {
+                // Avoids a copy when there's a single chunk.
+                data = chunk
+            } else {
+                data += chunk
+            }
         }
         return result.map { data }
     }
