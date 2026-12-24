@@ -217,6 +217,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return false
         }
 
+        firstProgression = nil
         turnOffset = offset
 
         guard options.animated, !UIAccessibility.isReduceMotionEnabled else {
@@ -309,13 +310,21 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         }
         scrollWatch = Task { @MainActor [weak self] in
             var lastOffset: CGPoint?
-            while let self, scrollView.isMoving || scrollView.contentOffset != lastOffset {
+            var waits = 0
+            // On a busy device a page that was just loaded can be in its place long before the
+            // scroll view is, which until then says it's at the start of the resource.
+            while
+                let self,
+                scrollView.isMoving || scrollView.contentOffset != lastOffset || (isCatchingUp && waits < 20)
+            {
+                waits += 1
                 lastOffset = scrollView.contentOffset
                 try? await Task.sleep(seconds: 0.15)
                 guard !Task.isCancelled else {
                     return
                 }
             }
+            self?.firstProgression = nil
             self?.scrollDidSettle()
             self?.settleOnPage()
         }
@@ -373,6 +382,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         super.scrollViewWillBeginDragging(scrollView)
+        firstProgression = nil
         endTurn()
     }
 
@@ -587,6 +597,10 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         return true
     }
 
+    private var isCatchingUp: Bool {
+        firstProgression != nil && !scrollViewHasCaughtUp()
+    }
+
     private func progressionDidSettle(at offset: CGFloat) {
         guard !viewModel.scroll, isInPlace else {
             return
@@ -621,8 +635,9 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         guard isInPlace else {
             return
         }
-        guard viewModel.scroll || !scrollView.isMoving else {
-            // It will be worked out from the scroll view once it stops.
+        guard viewModel.scroll || (!scrollView.isMoving && !isCatchingUp) else {
+            // It will be worked out from the scroll view once it stops. A page that was just
+            // loaded says for a moment that it's at the start, as the scroll view still is.
             watchScroll()
             return
         }

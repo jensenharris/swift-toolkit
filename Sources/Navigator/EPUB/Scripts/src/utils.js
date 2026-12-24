@@ -372,7 +372,6 @@ function evenOutColumns() {
   }
 }
 
-var lastKnownProgressions;
 var ticking = false;
 
 /**
@@ -423,15 +422,15 @@ function onScroll() {
 }
 
 function notifyProgressionsOnNextFrame() {
-  lastKnownProgressions = currentProgressions();
-  if (!lastKnownProgressions) {
-    return;
-  }
-
   if (!ticking) {
     window.requestAnimationFrame(function () {
-      notifyProgressions(lastKnownProgressions);
       ticking = false;
+      // As they are now. Before a resource is laid out all of it is a single page, and the
+      // navigator would take the reader to be at the start.
+      const progressions = currentProgressions();
+      if (progressions) {
+        notifyProgressions(progressions);
+      }
     });
   }
   ticking = true;
