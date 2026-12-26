@@ -40,11 +40,6 @@ final class EPUBFixedSpreadView: EPUBSpreadView {
 
         // Required to have the page centered when zooming out. It also feels more natural.
         scrollView.bounces = true
-
-        // Makes sure that we can see the superview's background color behind the iframe.
-        webView.isOpaque = false
-        webView.backgroundColor = UIColor.clear
-        scrollView.backgroundColor = UIColor.clear
     }
 
     private var wrapperNavigation: WKNavigation?

@@ -164,6 +164,9 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     func setupWebView() {
         scrollView.alpha = 0
 
+        // Until WebKit has drawn the page there's the superview's background to
+        // see. An opaque web view would be white, whatever the theme.
+        webView.isOpaque = false
         webView.backgroundColor = UIColor.clear
         scrollView.backgroundColor = UIColor.clear
 
