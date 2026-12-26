@@ -63,6 +63,12 @@ final class WebView: WKWebView {
 
         super.init(frame: .zero, configuration: config)
 
+        // Until WebKit has drawn a page there's the superview's background to
+        // see. An opaque web view would be white, whatever the theme.
+        isOpaque = false
+        backgroundColor = .clear
+        scrollView.backgroundColor = .clear
+
         #if DEBUG && swift(>=5.8)
             if #available(macOS 13.3, iOS 16.4, *) {
                 isInspectable = true
@@ -83,6 +89,9 @@ final class WebView: WKWebView {
     /// It has to be served with the same scheme as the publications: WebKit
     /// changes process when going from one scheme to another, including from
     /// `about:blank`.
+    ///
+    /// It can still be on the screen for a few frames once the web view has an
+    /// owner, so it doesn't have the white background of Readium CSS.
     private static let blankPageURL: URL = {
         let styleSheets = ["before", "default", "after"]
             .map { WebViewServer.assetsBaseURL.appendingPath("readium-css/ReadiumCSS-\($0).css", isDirectory: false) }
@@ -90,7 +99,7 @@ final class WebView: WKWebView {
             .joined()
         let page = """
         <?xml version="1.0" encoding="UTF-8"?>
-        <html xmlns="http://www.w3.org/1999/xhtml"><head><title></title>\(styleSheets)</head><body></body></html>
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title></title>\(styleSheets)<style>:root { background-color: transparent !important; }</style></head><body></body></html>
         """
 
         return WebViewServer.shared
@@ -156,7 +165,6 @@ final class WebView: WKWebView {
         userContentController.removeAllContentRuleLists()
 
         translatesAutoresizingMaskIntoConstraints = true
-        isOpaque = true
         clipsToBounds = true
 
         scrollView.delegate = nil

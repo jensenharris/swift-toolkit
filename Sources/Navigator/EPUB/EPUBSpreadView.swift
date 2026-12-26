@@ -164,12 +164,6 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     func setupWebView() {
         scrollView.alpha = 0
 
-        // Until WebKit has drawn the page there's the superview's background to
-        // see. An opaque web view would be white, whatever the theme.
-        webView.isOpaque = false
-        webView.backgroundColor = UIColor.clear
-        scrollView.backgroundColor = UIColor.clear
-
         webView.allowsBackForwardNavigationGestures = false
 
         scrollView.showsHorizontalScrollIndicator = false
@@ -534,17 +528,44 @@ class EPUBSpreadView: UIView, Loggable, PageView {
     }
 
     func drawn(timeout: TimeInterval) async {
-        guard isSpreadShown else {
-            // It is drawn before it shows.
-            await spreadShown(timeout: timeout)
-            return
-        }
+        await spreadShown(timeout: timeout)
 
         // WebKit doesn't draw what is out of view, and only learns about the
         // move when it is committed.
         CATransaction.flush()
 
-        await nextFrames()
+        if hasBeenDrawn {
+            await nextFrames()
+        } else {
+            await firstDrawn(timeout: timeout)
+        }
+    }
+
+    /// Whether the page has been on the screen, rather than only laid out.
+    private var hasBeenDrawn = false
+
+    /// Waits for the first picture of the page to reach the screen.
+    ///
+    /// WebKit holds it back for a while after the page is loaded, and the page
+    /// doesn't get to know. A snapshot is taken of what the screen shows next.
+    private func firstDrawn(timeout: TimeInterval) async {
+        guard !isCleared, window != nil, !webView.bounds.isEmpty else {
+            return
+        }
+
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        await withCheckedContinuation { continuation in
+            var continuation: CheckedContinuation<Void, Never>? = continuation
+            let resume: @MainActor @Sendable () -> Void = {
+                continuation?.resume()
+                continuation = nil
+            }
+            webView.takeSnapshot(with: configuration) { _, _ in resume() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: resume)
+        }
+        hasBeenDrawn = true
     }
 
     /// Waits for the web view to draw what changed so far.
